@@ -13,13 +13,18 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
+import re
 import secrets
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
 
 CONFIRM_TTL_SECONDS = float(os.getenv("SENTINAL_CONFIRM_TTL_SECONDS", "300"))
 
@@ -28,6 +33,17 @@ CONFIRM_TTL_SECONDS = float(os.getenv("SENTINAL_CONFIRM_TTL_SECONDS", "300"))
 REQUIRE_CONFIRMATION = os.getenv(
     "SENTINAL_REQUIRE_CONFIRMATION", "true"
 ).strip().lower() not in ("0", "false", "no", "")
+
+
+def has_deferred_arguments(value) -> bool:
+    """An unknown future tool result cannot be approved as an exact action value."""
+    if isinstance(value, str):
+        return bool(re.search(r'\{\{\s*(?:LAST_RESULT|[a-zA-Z0-9_-]+\.result)\s*\}\}', value))
+    if isinstance(value, dict):
+        return any(has_deferred_arguments(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(has_deferred_arguments(item) for item in value)
+    return False
 
 
 def _request_fingerprint(prompt: str, steps: list) -> str:
@@ -39,6 +55,29 @@ def _request_fingerprint(prompt: str, steps: list) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+def authority_version() -> str:
+    """Invalidate pending grants when authority, tool source or configuration changes."""
+    root = Path(__file__).resolve().parents[1]
+    digest = hashlib.sha256()
+    if getattr(sys, 'frozen', False):
+        binary = Path(sys.executable)
+        stat = binary.stat()
+        digest.update(_binary_hash(str(binary), stat.st_mtime_ns, stat.st_size))
+    for directory in ('agentic_core', 'config', 'capabilities'):
+        for path in sorted((root / directory).rglob('*.py')):
+            digest.update(str(path.relative_to(root)).encode())
+            digest.update(path.read_bytes())
+    for key in sorted(k for k in os.environ if k.startswith(('SENTINAL_', 'EXECUTOR_', 'CAPABILITY_'))
+                      and not any(s in k for s in ('TOKEN', 'KEY', 'SECRET'))):
+        digest.update((key + '=' + os.environ[key]).encode())
+    return digest.hexdigest()
+
+
+@lru_cache(maxsize=4)
+def _binary_hash(path, mtime, size):
+    return hashlib.sha256(Path(path).read_bytes()).digest()
+
+
 def summarize(steps: list, tier: str, reason: str) -> str:
     """Human-readable 'here is what you are approving' line."""
     parts = []
@@ -48,10 +87,12 @@ def summarize(steps: list, tier: str, reason: str) -> str:
         intent = s.get("intent", "?")
         target = str(s.get("target", "") or "").strip()
         details = {key: value for key, value in s.items()
-                   if key not in {"intent", "target", "_source_prompt", "expected_state", "planner_hint",
-                                  "step_id", "depends_on", "status", "replan_count", "result", "observation"}}
+                   if key not in {"intent", "target", "speech_response", "confidence", "_source_prompt",
+                                  "expected_state", "planner_hint", "step_id", "depends_on", "status",
+                                  "replan_count", "result", "observation"}}
         parts.append(f"{intent}" + (f" -> {target}" if target else "")
-                     + (f"; arguments={json.dumps(details, sort_keys=True)}" if details else ""))
+                     + (f" Parameters: {json.dumps(details, ensure_ascii=False, sort_keys=True, default=str)}"
+                        if details else ""))
     what = "; ".join(parts) or "this action"
     return (
         f"Confirmation required ({tier}): {what}. {reason} "
@@ -65,9 +106,12 @@ class _Pending:
     tier: str
     issued_at: float
     ttl: float = CONFIRM_TTL_SECONDS
+    steps: list = field(default_factory=list)
+    owner: str = 'local'
+    version: str = ''
 
     def expired(self, now: float) -> bool:
-        return now - self.issued_at > self.ttl
+        return now - self.issued_at >= self.ttl
 
 
 @dataclass
@@ -76,36 +120,47 @@ class PendingConfirmations:
     _store: dict[str, _Pending] = field(default_factory=dict)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
-    def issue(self, prompt: str, steps: list, tier: str) -> str:
+    def issue(self, prompt: str, steps: list, tier: str, *, owner='local', version=None) -> str:
         with self._lock:
             self._gc()
+            if len(self._store) >= 100:
+                raise RuntimeError('Too many pending confirmations')
+            snapshot = copy.deepcopy(steps)
             token = secrets.token_urlsafe(24)
             self._store[token] = _Pending(
-                fingerprint=_request_fingerprint(prompt, steps),
-                tier=tier,
-                issued_at=time.time(),
+                fingerprint=_request_fingerprint(prompt, snapshot), tier=tier,
+                issued_at=time.time(), steps=snapshot, owner=owner,
+                version=authority_version() if version is None else version,
             )
             return token
+
+    def consume_plan(self, prompt, token, *, owner='local', version=None):
+        with self._lock:
+            self._gc()
+            pending = self._store.get(token or '')
+            if pending is None or pending.owner != owner:
+                return None
+            current = authority_version() if version is None else version
+            if pending.version != current or pending.fingerprint != _request_fingerprint(prompt, pending.steps):
+                self._store.pop(token, None)
+                return None
+            self._store.pop(token, None)
+            return copy.deepcopy(pending.steps)
+
+    def discard(self, owner: str) -> None:
+        """Drop everything one requester has waiting (denied, stopped or disconnected)."""
+        with self._lock:
+            for token in [t for t, p in self._store.items() if p.owner == owner]:
+                self._store.pop(token, None)
 
     def check_and_consume(self, prompt: str, steps: list, token: str | None) -> bool:
         """True iff `token` was issued for this exact request and is still
         valid; consumes it (single use) on success."""
         with self._lock:
-            if not token:
+            pending = self._store.get(token or '')
+            if pending is None or pending.fingerprint != _request_fingerprint(prompt, steps):
                 return False
-            self._gc()
-            pending = self._store.get(token)
-            if pending is None:
-                return False
-            now = time.time()
-            if pending.expired(now):
-                self._store.pop(token, None)
-                return False
-            if pending.fingerprint != _request_fingerprint(prompt, steps):
-                return False
-            # valid — consume it
-            self._store.pop(token, None)
-            return True
+            return self.consume_plan(prompt, token) is not None
 
     def _gc(self) -> None:
         with self._lock:

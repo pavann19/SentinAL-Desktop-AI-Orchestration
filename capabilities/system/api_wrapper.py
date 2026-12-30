@@ -9,6 +9,7 @@ import asyncio
 import os
 import re
 import time
+from functools import partial
 from typing import Any
 
 from agentic_core.tracing import traced_step
@@ -324,11 +325,13 @@ def _paths_for_step(step: dict) -> list[str]:
 
 
 async def process_command(prompt: str, *, autonomous: bool = False,
-                          confirm_token: str | None = None, cancel_event=None) -> dict[str, Any]:
+                          confirm_token: str | None = None, owner: str = 'local',
+                          cancel_event=None) -> dict[str, Any]:
     """Route a request through validation, exact-action confirmation and observed execution.
 
-    Autonomous T2/T3 actions are denied. Replans and resolved dependencies must
-    pass authorization again; earlier approval cannot authorize changed arguments."""
+    Autonomous T2/T3 actions are denied. An approval runs the saved plan that was
+    reviewed, for the same requester, and never repairs or replans it. Resolved
+    dependencies and replans must pass authorization again."""
     from agentic_core.execution_authority import (
         ExecutionAuthority,
         action_fingerprint,
@@ -355,10 +358,23 @@ async def process_command(prompt: str, *, autonomous: bool = False,
     try:
         with traced_step("pipeline.process_command", prompt_len=len(prompt)):
             # ── STAGE 1: INTENT EXTRACTION ──
-            with traced_step("extract_intent", prompt_len=len(prompt)):
-                # Planning loads models and may call one; off the event loop, so the
-                # server keeps answering while it runs.
-                steps = await asyncio.to_thread(extract_intent, prompt, autonomous=autonomous)
+            from agentic_core.confirmation import has_deferred_arguments, pending_confirmations
+            approved = confirm_token is not None
+            if approved:
+                steps = pending_confirmations.consume_plan(prompt, confirm_token, owner=owner)
+                if steps is None or autonomous:
+                    output.update(validation="Denied", execution="Blocked", response="Approval invalid or expired.")
+                    return output
+                if has_deferred_arguments(steps):
+                    output.update(validation="Denied", execution="Blocked",
+                                  response="Unresolved tool-result arguments require a concrete plan and fresh review.")
+                    return output
+                output["confirmation"] = "provided"
+            else:
+                with traced_step("extract_intent", prompt_len=len(prompt)):
+                    # Planning loads models and may call one; off the event loop, so the
+                    # server keeps answering while it runs.
+                    steps = await asyncio.to_thread(extract_intent, prompt, autonomous=autonomous)
             if cancel_event is not None and cancel_event.is_set():
                 output["execution"] = "Cancelled"
                 output["response"] = "Mission interrupted by system."
@@ -374,6 +390,13 @@ async def process_command(prompt: str, *, autonomous: bool = False,
                 output["validation"] = "Error"
                 output["execution"] = "Error"
                 output["response"] = steps[0].get("target", "Extraction failed.")
+                return output
+
+            from agentic_core.capability_manifest import validate_plan
+            contract_ok, contract_reason = validate_plan(steps)
+            if not contract_ok:
+                output.update(validation="Error", execution="Error",
+                              response=f"Invalid capability parameters: {contract_reason}")
                 return output
 
             # ── STAGE 2: VALIDATION ──
@@ -408,29 +431,29 @@ async def process_command(prompt: str, *, autonomous: bool = False,
             # Only when SENTINAL_REQUIRE_CONFIRMATION is on. A T2/T3 direct-human
             # request either presents a valid one-time token bound to THIS exact
             # request (consume it, continue) or gets a PendingConfirmation
-            # result with a fresh token and nothing runs. Off by default so
+            # result with a fresh token and nothing runs. Enabled by default;
             # existing REST callers / the benchmark are unaffected. The
-            # autonomous path never reaches here — it already returned Blocked
+            # autonomous path never reaches here: it already returned Blocked
             # for T2/T3 above.
-            if not autonomous and grant_decision.requires_confirmation:
+            if not autonomous and grant_decision.requires_confirmation and not approved:
                 from agentic_core.confirmation import (
                     REQUIRE_CONFIRMATION,
                     pending_confirmations,
                     summarize,
                 )
                 if REQUIRE_CONFIRMATION:
-                    if pending_confirmations.check_and_consume(prompt, steps, confirm_token):
-                        output["confirmation"] = "provided"
-                    else:
-                        token = pending_confirmations.issue(prompt, steps, grant_decision.tier)
-                        output["validation"] = "Approved"
-                        output["execution"] = "PendingConfirmation"
-                        output["confirm_token"] = token
-                        output["response"] = summarize(
-                            steps, grant_decision.tier, grant_decision.reason
-                        )
+                    if has_deferred_arguments(steps):
+                        output.update(validation='Denied', execution='Blocked',
+                                      response='Unresolved tool-result arguments require a concrete plan and fresh review.')
                         return output
-
+                    token = pending_confirmations.issue(prompt, steps, grant_decision.tier, owner=owner)
+                    output["validation"] = "Approved"
+                    output["execution"] = "PendingConfirmation"
+                    output["confirm_token"] = token
+                    output["response"] = summarize(
+                        steps, grant_decision.tier, grant_decision.reason
+                    )
+                    return output
                 else:
                     output["validation"] = "Denied"
                     output["execution"] = "Blocked"
@@ -454,8 +477,10 @@ async def process_command(prompt: str, *, autonomous: bool = False,
 
                 with traced_step("execute_goal_graph", step_count=len(steps)):
                     graph = GoalGraph.from_pipeline(steps, goal_description=prompt)
+                    runner = (partial(execute_goal_graph_observed, allow_repair=False)
+                              if approved else execute_goal_graph_observed)
                     goal_observed = await asyncio.to_thread(
-                        run_with_authority, execute_goal_graph_observed, authority, graph, cancel_event, plan_budget,
+                        run_with_authority, runner, authority, graph, cancel_event, plan_budget,
                     )
 
                 output["validation"] = goal_observed["validation"]
@@ -479,7 +504,9 @@ async def process_command(prompt: str, *, autonomous: bool = False,
 
             with traced_step("execute_pipeline", step_count=len(steps)):
                 args = (steps,) if cancel_event is None else (steps, cancel_event)
-                observed = await asyncio.to_thread(run_with_authority, execute_pipeline_observed, authority, *args)
+                runner = (partial(execute_pipeline_observed, allow_repair=False)
+                          if approved else execute_pipeline_observed)
+                observed = await asyncio.to_thread(run_with_authority, runner, authority, *args)
             execution_result = observed["result"]
 
             # Additive fields — new for any caller that wants them; existing
@@ -624,7 +651,8 @@ def _record_procedural_outcome(prompt: str, graph: Any, output: dict) -> None:
         pass
 
 
-def execute_goal_graph_observed(graph: Any, cancel_event=None, budget: Any = None) -> dict[str, Any]:
+def execute_goal_graph_observed(graph: Any, cancel_event=None, budget: Any = None, *,
+                                allow_repair: bool = True) -> dict[str, Any]:
     """Execute a dependency graph under per-action authorization and a finite budget.
 
     Resolved and replanned actions are checked before dispatch. Supported filesystem
@@ -781,7 +809,7 @@ def execute_goal_graph_observed(graph: Any, cancel_event=None, budget: Any = Non
         verdict = critic.evaluate_step(node, result_str, observation)
 
         # ── BOUNDED REPLAN ON POSTCONDITION MISMATCH ──────────────────────────
-        while critic.should_replan(node, verdict):
+        while allow_repair and critic.should_replan(node, verdict):
             # A replan attempt is another action — do not start one the budget
             # cannot pay for. The node's replan_count still bounds this loop
             # (MAX_REPLANS) independently.

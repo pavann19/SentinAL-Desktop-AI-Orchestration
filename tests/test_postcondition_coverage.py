@@ -344,22 +344,19 @@ class TestSettleTimeout:
         observe_postcondition({"vlm_query": "is it open?", "settle_timeout_ms": 2000})
         assert attempts["n"] == 1
 
-    def test_settle_applies_to_filesystem_tier_too(self, tmp_path, monkeypatch):
+    def test_settle_applies_to_filesystem_tier_too(self, tmp_path):
         """Scaffolding writes a directory asynchronously — the tier is generic,
         not browser-specific."""
         target = tmp_path / "late-project"
-        attempts = {"n": 0}
-        real_exists = os.path.exists
-
-        def _appears_late(p):
-            attempts["n"] += 1
-            if attempts["n"] >= 3:
-                return real_exists(p) or str(p) == str(target)
-            return False
-
-        monkeypatch.setattr(pco.os.path, "exists", _appears_late)
-        obs = observe_postcondition({"path_exists": str(target), "settle_timeout_ms": 3000})
+        import threading
+        creator = threading.Timer(.1, target.mkdir)
+        creator.start()
+        try:
+            obs = observe_postcondition({"path_exists": str(target), "settle_timeout_ms": 3000})
+        finally:
+            creator.join(2)
         assert obs.verified is True
+        assert target.is_dir()
 
     def test_malformed_settle_value_degrades_to_single_check(self, monkeypatch):
         """A garbage timeout must not raise inside the pipeline."""

@@ -43,7 +43,8 @@ def test_fallback_parses_new_json_array_format(monkeypatch):
     assert steps[0]["intent"] == "InformationRetrievalIntent"
     # prompt/confidence auto-filled per the fix's new lines
     assert steps[0]["prompt"] == "some genuinely obscure phrasing xyz"
-    assert steps[0]["confidence"] == 1.0
+    assert steps[0]["confidence"] == 0.1  # Never invent a calibrated score for an LLM answer.
+    assert steps[0]['target']  # Classification still proceeds through parameter extraction.
 
 
 def test_fallback_still_parses_old_bare_string_format(monkeypatch):
@@ -82,10 +83,8 @@ def test_fallback_json_object_missing_intent_key_falls_through_safely(monkeypatc
     ))
     with patch("agentic_core.router.router", _mock_router(0.1)):
         steps = processor.extract_intent("some genuinely obscure phrasing xyz")
-    # It's still a valid list -> gets extended into final_pipeline as-is,
-    # with prompt/confidence backfilled; intent key legitimately absent here
-    # (this documents real behavior — not asserting an intent that isn't set).
-    assert "intent" not in steps[0] or steps[0].get("intent") is None
+    # A malformed classifier response cannot become an executable step.
+    assert steps[0]['intent'] == 'UnknownIntent'
     assert steps[0]["prompt"] == "some genuinely obscure phrasing xyz"
 
 

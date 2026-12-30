@@ -63,11 +63,18 @@ async def test_real_replanner_cannot_reuse_initial_authorization(monkeypatch, au
         assert executed == []
         token = pending["confirm_token"]
     result = await process_command("review workflow", autonomous=autonomous, confirm_token=token)
-    assert result["execution"] == "Blocked", result
-    assert result["replanned"] is True
     assert len(executed) == 1
     assert executed[0]["intent"] == initial["intent"]
-    llm.invoke.assert_called_once()
+    if autonomous:
+        # The replacement needs authority this run does not have.
+        assert result["execution"] == "Blocked", result
+        assert result["replanned"] is True
+        llm.invoke.assert_called_once()
+    else:
+        # An approval covers the reviewed plan only, so it is never replanned.
+        assert result["execution"] == "Failed", result
+        assert result["replanned"] is False
+        llm.invoke.assert_not_called()
 
 
 @pytest.mark.parametrize("changes", [

@@ -7,6 +7,7 @@
 
 const { app, BrowserWindow, ipcMain, session } = require('electron');
 const path = require('path');
+const fs = require('fs');
 const { spawn } = require('child_process');
 const http = require('http');
 const { resolveBackendPaths } = require('./backend-paths.cjs');
@@ -17,10 +18,13 @@ const IS_DEV = !app.isPackaged;
 const DEV_URL = 'http://localhost:5173';
 const PROD_INDEX = path.join(__dirname, '..', 'dist', 'index.html');
 const BOOT_INDEX = path.join(__dirname, 'boot.html');
+const isTrustedRenderer = url => url === require('url').pathToFileURL(PROD_INDEX).href ||
+  url === DEV_URL || url.startsWith(DEV_URL + '/');
 
 let mainWindow = null;
 let backendProcess = null;
-let ollamaProcess = null;
+const companionToken = require('crypto').randomBytes(32).toString('hex');
+let booting = false;
 
 /**
  * Robust path resolution for background services. 
@@ -35,120 +39,60 @@ function resolveBackendPath() {
 }
 
 async function ensureServices(window) {
-    const updateStatus = (msg, pct) => {
-        window.webContents.send('status-update', { message: msg, progress: pct });
-        window.webContents.executeJavaScript(`window.postMessage({ type: 'status', message: '${msg}', progress: ${pct} }, '*')`);
+    if (booting) return;
+    booting = true;
+    const updateStatus = (message, progress) => {
+        window.webContents.send('status-update', { message, progress });
+        window.webContents.executeJavaScript(`window.postMessage(${JSON.stringify({type:'status',message,progress})}, '*')`).catch(() => {});
     };
-
-    const paths = resolveBackendPath();
-    const fs = require('fs');
-
     try {
-        // 1. Check/Start Ollama
-        updateStatus("Initializing Neural Core...", 10);
-        const ollamaRunning = await checkPort(11434);
-        if (!ollamaRunning) {
-            updateStatus("Starting Ollama Service...", 20);
-            ollamaProcess = spawn('ollama', ['serve'], { 
-                detached: false, 
-                windowsHide: true,
-                shell: true 
-            });
-            await delay(3000); // Give it a head start
-        }
-
-        // 2. Resolve Python & Server Paths
-        updateStatus("Locating Neural Engine...", 35);
-        
-        let pythonPath = 'python'; // Default to global python
-        let serverPath = path.join(paths.devRoot, 'main.py');
-        let workingDir = paths.devRoot;
-
-        // Logic: Try Venv in devRoot -> Fallback to global python
-        const venvPath = path.join(paths.devRoot, 'venv', 'Scripts', 'python.exe');
-        if (fs.existsSync(venvPath)) {
-            pythonPath = venvPath;
-        } else {
-            console.debug("[SRE] Venv not found. Using global python as fallback.");
-        }
-
-        // Verify Server exists or search in production resources
-        if (!fs.existsSync(serverPath)) {
-            const prodServer = path.join(paths.prodRoot, 'main.py');
-            if (fs.existsSync(prodServer)) {
-                serverPath = prodServer;
-                workingDir = paths.prodRoot;
-            } else {
-                console.error("[SRE] CRITICAL: main.py not found at:", serverPath);
-                // Last ditch: check if devRoot was incorrectly resolved
-            }
-        }
-
-        updateStatus("Starting SentinAL Backend...", 45);
-        // Retry reuses a backend that is still starting instead of adding a second one.
-        if (!backendProcess || backendProcess.exitCode !== null || backendProcess.spawnFailed) {
-            backendProcess = spawn(pythonPath, [serverPath], {
-                detached: false,
-                windowsHide: true,
-                cwd: workingDir,
-                // Nothing reads the output here, and an unread pipe stalls the backend once full.
-                stdio: 'ignore'
-            });
-            const started = backendProcess;
-            started.on('error', (err) => {
-                started.spawnFailed = true;
-                console.error("[SRE] Backend could not be started:", err.message);
-            });
-        }
-
-        // 3. Health Check Loop
-        updateStatus("Verifying Neural Link...", 60);
+        updateStatus('Starting your local companion...', 25);
+        const root = resolveBackendPath().devRoot;
+        const executable = path.join(process.resourcesPath, 'companion-backend', 'sentinal-companion.exe');
+        const python = process.env.SENTINAL_COMPANION_PYTHON || path.join(root, 'venv', 'Scripts', 'python.exe');
+        const program = app.isPackaged ? executable : python;
+        const args = app.isPackaged ? [] : [path.join(root, 'companion_server.py')];
+        if (!fs.existsSync(program)) throw new Error('Companion runtime is missing. Rebuild the application or configure the development Python runtime.');
+        if (backendProcess && backendProcess.exitCode === null) backendProcess.kill();
+        backendProcess = spawn(program, args, {
+            cwd: root, windowsHide: true, shell: false,
+            // Nothing reads the output here, and an unread pipe stalls the backend once full.
+            stdio: 'ignore',
+            env: { ...process.env, SENTINAL_API_TOKEN: companionToken,
+                SENTINAL_DATA_DIR: process.env.SENTINAL_DATA_DIR || path.join(app.getPath('userData'), 'companion'),
+                SENTINAL_PORT: process.env.SENTINAL_PORT || '8000', PYTHONUTF8: '1' }
+        });
+        const started = backendProcess;
+        let startupError = null;
+        started.on('error', err => { startupError = err; });
         const ready = await waitForBackend({
             checkHealth,
-            hasExited: () => backendProcess.exitCode !== null || Boolean(backendProcess.spawnFailed),
+            hasExited: () => started.exitCode !== null || startupError !== null,
             delay,
             onWait: (attempt, attempts) =>
-                updateStatus(`Waiting for Services (${attempt}s)...`, 60 + (attempt / attempts) * 30),
+                updateStatus(`Connecting to your companion (${attempt}s)...`, 30 + (attempt / attempts) * 60),
         });
-
-        if (ready) {
-            updateStatus("System Ready. Launching UI...", 100);
-            await delay(1000);
-            if (IS_DEV) {
-                mainWindow.loadURL(DEV_URL);
-            } else {
-                mainWindow.loadFile(PROD_INDEX);
-            }
-        } else {
-            throw new Error("Backend services failed to go online.");
-        }
-
-    } catch (err) {
-        console.error("Boot sequence failed:", err);
-        window.webContents.executeJavaScript(`window.postMessage({ error: true, message: 'System Error' }, '*')`);
-    }
-}
-
-function checkPort(port) {
-    return new Promise((resolve) => {
-        const client = require('net').createConnection({ port }, () => {
-            client.end();
-            resolve(true);
-        });
-        client.on('error', () => resolve(false));
-    });
+        if (startupError) throw startupError;
+        if (!ready) throw new Error(started.exitCode !== null
+            ? 'Companion could not start. Another service may be using its port.'
+            : 'Companion startup timed out. You can retry safely.');
+        updateStatus('Ready. Your microphone is off.', 100);
+        if (IS_DEV) await window.loadURL(DEV_URL);
+        else await window.loadFile(PROD_INDEX);
+    } catch (error) {
+        updateStatus(error.message, -1);
+    } finally { booting = false; }
 }
 
 function checkHealth() {
-    return new Promise((resolve) => {
-        const req = http.get('http://127.0.0.1:8000/health', (res) => {
-            resolve(res.statusCode === 200);
-        });
+    return new Promise(resolve => {
+        const port = process.env.SENTINAL_PORT || '8000';
+        const req = http.get(`http://127.0.0.1:${port}/api/companion/status`,
+            { headers: { Authorization: `Bearer ${companionToken}` } }, res => {
+                res.resume(); resolve(res.statusCode === 200);
+            });
         req.on('error', () => resolve(false));
-        req.setTimeout(500, () => {
-            req.destroy();
-            resolve(false);
-        });
+        req.setTimeout(800, () => { req.destroy(); resolve(false); });
     });
 }
 
@@ -158,7 +102,7 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1920,
     height: 1080,
-    minWidth: 1280,
+    minWidth: 720,
     minHeight: 720,
     frame: false,
     fullscreen: true,
@@ -169,10 +113,14 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
 
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!isTrustedRenderer(url)) event.preventDefault();
+  });
   // ── Load Boot Screen First ────────────────────────────────────
   mainWindow.loadFile(BOOT_INDEX);
 
@@ -200,7 +148,11 @@ function createWindow() {
 }
 
 // ── App Lifecycle ───────────────────────────────────────────────
+const ownsInstance = app.requestSingleInstanceLock();
+if (!ownsInstance) app.quit();
+app.on('second-instance', () => { mainWindow?.show(); mainWindow?.focus(); });
 app.whenReady().then(() => {
+  if (!ownsInstance) return;
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
     const allowed = ['media', 'microphone', 'audioCapture'];
     if (allowed.includes(permission)) {
@@ -251,4 +203,11 @@ ipcMain.handle('system:boot-retry', () => {
     if (mainWindow) {
         ensureServices(mainWindow);
     }
+});
+
+// Credentials remain in renderer memory and are available only to this app's page.
+ipcMain.handle('companion:connection', event => {
+    const url = event.senderFrame?.url || '';
+    if (event.sender !== mainWindow?.webContents || !isTrustedRenderer(url)) throw new Error('Untrusted renderer');
+    return { token: companionToken, base: `http://127.0.0.1:${process.env.SENTINAL_PORT || '8000'}` };
 });

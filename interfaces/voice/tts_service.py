@@ -27,6 +27,7 @@ import threading
 
 _tts_instance = None
 _tts_init_lock = threading.Lock()  # FIX 5: Prevents race-condition re-init from asyncio.to_thread
+_tts_playback_lock = threading.Lock()
 
 # Fix 2.2: Bounded LRU cache (max 50 entries) — replaces unbounded `{}` dict
 FAST_PHRASE_CACHE: LRUCache = LRUCache(maxsize=50)
@@ -45,7 +46,17 @@ def speak(text: str, speed: float = 1.0, cancel_event=None,
         with _tts_init_lock:
             if _tts_instance is None:  # Double-check inside lock
                 _tts_instance = TTSService()
-    _tts_instance.speak(text, speed, cancel_event, mode=mode, pause_duration=pause_duration)
+    # sounddevice.play replaces the current stream. Serialize acknowledgement
+    # and response playback so one cannot silently cut off the other.
+    with _tts_playback_lock:
+        if cancel_event is not None and cancel_event.is_set():
+            return
+        from interfaces.voice import playback_state
+        playback_state.begin(text)
+        try:
+            _tts_instance.speak(text, speed, cancel_event, mode=mode, pause_duration=pause_duration)
+        finally:
+            playback_state.end()
 
 
 def stop():

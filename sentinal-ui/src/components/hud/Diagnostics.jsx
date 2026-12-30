@@ -17,7 +17,7 @@ export default function Diagnostics() {
 
   useEffect(() => {
     const interval = setInterval(() => {
-      setTime(new Date().toISOString().split('T')[1].split('.')[0]);
+      setTime(new Date().toLocaleTimeString([], { hour12: false }));
     }, 1000);
     return () => clearInterval(interval);
   }, []);

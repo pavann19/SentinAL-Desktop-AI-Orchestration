@@ -89,15 +89,14 @@ class TestDeviceSelector:
         mock_frames = [np.ones((160, 1), dtype=np.float32) * 0.01]
 
         class FakeStream:
-            def __enter__(self): return self
+            def __init__(self, **kwargs):
+                self.callback = kwargs['callback']
+            def __enter__(self):
+                self.callback(mock_frames[0], 160, None, None)
+                return self
             def __exit__(self, *args): pass
-            def read(self, n): return mock_frames[0], False
 
-        with patch("sounddevice.InputStream", return_value=FakeStream()):
-            try:
-                selector = DeviceSelector.__new__(DeviceSelector)
-                rms = selector._probe_rms(device_idx=0)
-                assert isinstance(rms, float)
-                assert rms >= 0.0
-            except Exception as e:
-                pytest.skip(f"DeviceSelector._probe_rms requires hardware: {e}")
+        with patch("sounddevice.InputStream", side_effect=FakeStream):
+            selector = DeviceSelector.__new__(DeviceSelector)
+            rms = selector._probe_rms(idx=0, sr=16000, duration_ms=1)
+            assert rms == pytest.approx(327.67, rel=0.001)

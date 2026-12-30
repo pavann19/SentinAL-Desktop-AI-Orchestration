@@ -7,20 +7,19 @@
    ═══════════════════════════════════════════════════════════════ */
 
 import useSystemStore from '../../store/useSystemStore';
-import { sendCommand } from '../../services/wsService';
+import { sendConfirmation } from '../../services/wsService';
 
 export default function ConfirmationDialog() {
-  const { confirmationPending, confirmationCommand, confirmationToken, resolveConfirmation } = useSystemStore();
+  const { confirmationPending, confirmationCommand, confirmationToken, confirmationSummary, resolveConfirmation } = useSystemStore();
 
   if (!confirmationPending) return null;
 
   const handleApprove = () => {
-    resolveConfirmation();
-    // The one-time token is bound to the original prompt and resolved plan.
-    sendCommand(confirmationCommand, confirmationToken);
+    if (sendConfirmation(confirmationToken, true)) resolveConfirmation();
   };
 
   const handleDeny = () => {
+    sendConfirmation(confirmationToken, false);
     resolveConfirmation();
   };
 
@@ -83,14 +82,14 @@ export default function ConfirmationDialog() {
           wordBreak: 'break-all',
         }}>
           <span style={{ opacity: 0.4 }}>CMD › </span>
-          {confirmationCommand}
+          {confirmationSummary || confirmationCommand}
         </div>
 
         <div style={{
           fontSize: '0.75rem', color: 'rgba(255,255,255,0.35)',
           marginBottom: '24px', letterSpacing: '0.5px',
         }}>
-          Nothing has run yet. Check the command above, then approve or abort it.
+          Nothing has run yet. Check the action above, then approve or abort it. Approval applies once.
         </div>
 
         {/* Action buttons */}

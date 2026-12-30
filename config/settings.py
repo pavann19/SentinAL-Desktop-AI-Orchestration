@@ -66,6 +66,7 @@ class _RotatingGroqLLM:
         return ChatGroq(
             model_name=self._model_name, groq_api_key=self._api_keys[index],
             temperature=self._temperature, max_tokens=self._max_tokens,
+            timeout=10, max_retries=0,
         )
 
     def invoke(self, *args, **kwargs):
@@ -83,6 +84,21 @@ class _RotatingGroqLLM:
                 print(f"[BrainConfig] Groq key {self._index} rate-limited; "
                       f"rotating to key {self._index + 1}/{len(self._api_keys)}.")
                 self._client = self._build_client(self._index)
+
+
+class _RequestFailoverLLM:
+    """Use the real bounded request as the health check; never send a second ping."""
+
+    def __init__(self, primary, fallback_options=None):
+        self.primary = primary
+        self.fallback_options = fallback_options or {}
+
+    def invoke(self, *args, **kwargs):
+        try:
+            return self.primary.invoke(*args, **kwargs)
+        except Exception:
+            print('[RELIABILITY] Cloud request failed; trying local once.')
+            return BrainConfig.get_local_llm(**self.fallback_options).invoke(*args, **kwargs)
 
 
 class BrainConfig:
@@ -141,7 +157,8 @@ class BrainConfig:
         model_name = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
         if len(api_keys) == 1:
             from langchain_groq import ChatGroq
-            return ChatGroq(model_name=model_name, groq_api_key=api_keys[0], temperature=0, max_tokens=max_tokens)
+            return ChatGroq(model_name=model_name, groq_api_key=api_keys[0], temperature=0, max_tokens=max_tokens,
+                            timeout=10, max_retries=0)
         return _RotatingGroqLLM(api_keys, model_name, max_tokens=max_tokens)
 
     @staticmethod
@@ -168,20 +185,12 @@ class BrainConfig:
 
         print(f"[AUDIT] Privacy Router [{purpose}]: CLOUD-SAFE - {reason}")
         
-        # Cloud Failover Chain: Groq -> Ollama
-        # V2.7 FIX: Actually invoke a ping to verify connectivity (was a no-op before)
+        # Cloud Failover Chain: Groq -> Ollama. The real call, with an HTTP timeout,
+        # determines failure. A speculative 2s ping incorrectly rejected healthy
+        # models and its executor context still waited for timed-out workers.
         cloud_llm = BrainConfig.get_cloud_llm(**({"max_tokens": max_tokens} if max_tokens else {}))
         if cloud_llm:
-            try:
-                import concurrent.futures
-                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                    future = pool.submit(cloud_llm.invoke, [("system", "ping")])
-                    future.result(timeout=2.0)  # 2 second connectivity test
-                return cloud_llm
-            except concurrent.futures.TimeoutError:
-                print("[RELIABILITY] Cloud LLM ping timed out. Falling back to local.")
-            except Exception as e:
-                print(f"[RELIABILITY] Cloud LLM ping failed ({e}). Falling back to local.")
+            return _RequestFailoverLLM(cloud_llm, {"num_predict": max_tokens} if max_tokens else None)
 
         return BrainConfig.get_local_llm(**({"num_predict": max_tokens} if max_tokens else {}))
 

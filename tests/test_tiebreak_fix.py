@@ -86,7 +86,7 @@ def test_ambiguous_confident_match_triggers_tiebreak_fallback(monkeypatch):
     monkeypatch.setattr(processor, "_get_routing_llm", lambda *a, **k: llm)
     with patch("agentic_core.router.router", mock_router):
         steps = processor.extract_intent("browse to wikipedia")
-    llm.invoke.assert_called_once()
+    assert llm.invoke.call_count == 2  # Classification must not bypass target extraction.
     assert steps[0]["intent"] == "InformationRetrievalIntent"
 
 
@@ -107,9 +107,8 @@ def test_non_ambiguous_confident_match_does_not_trigger_tiebreak(monkeypatch):
         assert "embedding router found this ambiguous" not in str(call)
 
 
-def test_tiebreak_fallback_failure_keeps_original_top_candidate(monkeypatch):
-    """If the tie-break LLM call itself raises, the router's original top
-    guess must survive as a last resort rather than crashing the pipeline."""
+def test_tiebreak_failure_requests_clarification(monkeypatch):
+    """An unavailable tie-break must not execute an ambiguous top guess."""
     mock_router = MagicMock()
     mock_router.route.return_value = _mock_router_result(
         "WebNavigationIntent", 0.42, 0.03, True
@@ -122,7 +121,7 @@ def test_tiebreak_fallback_failure_keeps_original_top_candidate(monkeypatch):
     monkeypatch.setattr(processor, "_get_routing_llm", lambda *a, **k: broken_llm)
     with patch("agentic_core.router.router", mock_router):
         steps = processor.extract_intent("browse to wikipedia")
-    assert steps[0]["intent"] == "WebNavigationIntent"
+    assert steps[0]["intent"] == "UnknownIntent"
 
 
 def test_unknown_intent_still_uses_original_dead_zone_path_not_tiebreak(monkeypatch):

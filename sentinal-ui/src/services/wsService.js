@@ -173,10 +173,14 @@ class AgentSocket {
           // Nothing runs until the user answers, so the interface is not busy.
           store.setSystemState('idle');
           store.clearTask();
-          store.requestConfirmation(payload.prompt, payload.confirm_token);
+          store.requestConfirmation(payload.prompt, payload.confirm_token, payload.message);
           return;
         }
         const adapted = adaptAgentMessage(payload);
+        if (payload.type === 'voice_transcript') {
+          window.dispatchEvent(new CustomEvent('sentinal-voice-transcript', { detail: payload }));
+          return;
+        }
         const store = useSystemStore.getState();
 
         // ── 1. System State Transition ──
@@ -243,6 +247,7 @@ class AgentSocket {
       }
       if (this._destroyed) return;
       setWsStatus('agent', 'disconnected');
+      useSystemStore.getState().resolveConfirmation();
       console.warn(`[WS:agent] Disconnected. Retrying in ${this._backoff / 1000}s...`);
       useSystemStore.getState().addLog('WARN', 'Agent link lost. Reconnecting...', 'warn');
 
@@ -276,6 +281,12 @@ class AgentSocket {
    * sendInterrupt()
    * Signals the backend to halt the current mission.
    */
+  sendConfirmation(token, approved) {
+    if (!this._ws || this._ws.readyState !== WebSocket.OPEN) return false;
+    this._ws.send(JSON.stringify({ type: approved ? 'confirm' : 'deny_confirmation', confirm_token: token }));
+    return true;
+  }
+
   sendInterrupt() {
     if (!this._authenticated) return;
     this._ws?.send(JSON.stringify({ type: 'interrupt' }));
@@ -321,4 +332,23 @@ export function sendCommand(text, confirmToken = null) {
 
 export function sendInterrupt() {
   _agentSocket?.sendInterrupt();
+}
+
+export function sendConfirmation(token, approved) {
+  return _agentSocket?.sendConfirmation(token, approved) ?? false;
+}
+
+export function sendVoiceClip(audio, sampleRate, provider, requestId) {
+  const socket = _agentSocket?._ws;
+  if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+  socket.send(JSON.stringify({ type: 'voice_transcribe', audio, sample_rate: sampleRate,
+    provider, consent: provider === 'google', request_id: requestId }));
+  return true;
+}
+
+export function beginManualVoiceCapture() {
+  const socket = _agentSocket?._ws;
+  if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+  socket.send(JSON.stringify({ type: 'voice_capture_start' }));
+  return true;
 }

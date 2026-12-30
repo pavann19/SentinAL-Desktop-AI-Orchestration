@@ -131,7 +131,12 @@ def test_execute_goal_graph_bounded_replan_on_postcondition_mismatch(monkeypatch
         obs_detail = "notepad found" if verified else "notepad not found"
         return "I have launched notepad.", {}, [{"step_index": 0, "observation": _obs(verified, "process", obs_detail)}]
 
-    with patch("agentic_core.executor._run_and_observe", side_effect=fake_run_and_observe):
+    # Keep the real replanner/critic loop, but supply a deterministic model reply.
+    # This integration test must not depend on a local/cloud model's availability.
+    with patch("agentic_core.planner.BrainConfig.get_routed_llm") as model, patch(
+        "agentic_core.executor._run_and_observe", side_effect=fake_run_and_observe
+    ):
+        model.return_value.invoke.return_value.content = '[{"intent":"ApplicationLaunchIntent","target":"notepad"}]'
         res = execute_goal_graph_observed(graph)
 
     assert res["validation"] == "Approved"
@@ -187,20 +192,18 @@ class TestProcessCommandRoutesToGoalGraphEngine:
                 return "Found SentinAL Cognition Plane Spec", {}, [_obs(True, tier="none")]
             return "Pasted text successfully", {}, [_obs(True, tier="none")]
 
-        with patch("agentic_core.planner.is_multistep_query", return_value=True), \
+        with patch('agentic_core.confirmation.REQUIRE_CONFIRMATION', True), \
+             patch("agentic_core.planner.is_multistep_query", return_value=True), \
              patch("agentic_core.planner.planner.plan_goal", return_value=graph), \
              patch("agentic_core.executor._run_and_observe", side_effect=fake_run_and_observe):
-            prompt = "search architecture and paste the result"
-            pending = await process_command(prompt)
-            assert pending["execution"] == "PendingConfirmation"
-            assert call_records == []
-            output = await process_command(prompt, confirm_token=pending["confirm_token"])
+            output = await process_command('search architecture and paste the result')
 
-        # The first approval covers the template, not the later resolved value.
+        # A value that only exists after an earlier step cannot be reviewed, so
+        # nothing runs, not even the harmless first step.
         assert output["validation"] == "Denied"
         assert output["execution"] == "Blocked"
-        assert len(call_records) == 1
-        assert call_records[0]["intent"] == "InformationRetrievalIntent"
+        assert "concrete plan" in output["response"]
+        assert call_records == []
 
     @pytest.mark.asyncio
     async def test_multistep_prompt_still_enforces_security_gate(self):

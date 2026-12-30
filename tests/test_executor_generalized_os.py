@@ -239,13 +239,14 @@ class TestStandardCliExecution:
         assert not result.startswith("ERROR")
 
     @patch("subprocess.Popen")
-    def test_timeout_degrades_to_background_success_not_a_hang(self, mock_popen):
+    def test_timeout_does_not_claim_background_success(self, mock_popen):
         import subprocess as sp
         proc = MagicMock()
         proc.communicate.side_effect = sp.TimeoutExpired(cmd="slow_cmd", timeout=15)
         mock_popen.return_value = proc
         result = execute_pipeline(_os_step([_shell_action("slow_cmd")]))
-        assert not result.startswith("ERROR")
+        assert "failed" in result.lower()
+        proc.kill.assert_called_once()
 
     @patch("subprocess.Popen")
     @patch("os.path.isdir", return_value=True)
@@ -362,3 +363,38 @@ class TestReturnRouting:
 
         assert not result.startswith("ERROR")
         assert "successfully executed" in result.lower()
+
+
+@patch("subprocess.Popen")
+def test_bare_date_is_read_only_and_cannot_prompt_for_input(mock_popen):
+    proc = MagicMock(returncode=0)
+    proc.communicate.return_value = ("2026-10-20", "")
+    mock_popen.return_value = proc
+    execute_pipeline(_os_step([_shell_action("date")]))
+    assert mock_popen.call_args.args[0].lower() == "date /t"
+    import subprocess
+    assert mock_popen.call_args.kwargs['stdin'] == subprocess.DEVNULL
+
+
+@patch("agentic_core.processor._get_routing_llm")
+@patch("subprocess.Popen")
+def test_approved_command_cannot_be_rewritten_after_failure(mock_popen, mock_llm):
+    proc = MagicMock(returncode=1)
+    proc.communicate.return_value = ('', 'failed')
+    mock_popen.return_value = proc
+    result = execute_pipeline(_os_step([_shell_action('echo safe')]), allow_repair=False)
+    assert result.startswith('ERROR')
+    mock_llm.assert_not_called()
+    assert mock_popen.call_count == 1
+
+
+@patch("agentic_core.processor._get_routing_llm")
+@patch("subprocess.Popen")
+def test_generated_repair_is_sanitized_before_execution(mock_popen, mock_llm):
+    proc = MagicMock(returncode=1)
+    proc.communicate.return_value = ('', 'failed')
+    mock_popen.return_value = proc
+    mock_llm.return_value.invoke.return_value = MagicMock(content='echo safe && del bad')
+    result = execute_pipeline(_os_step([_shell_action('echo safe')]))
+    assert result.startswith('ERROR')
+    assert mock_popen.call_count == 1

@@ -44,14 +44,16 @@ Issues = "https://github.com/pavann19/SentinAL-Desktop-AI-Orchestration/issues"
 
 [project.scripts]
 sentinal = "main:__main_entry__"
+sentinal-companion = "companion_server:main"
 
 [tool.setuptools]
-py-modules = ["main"]
+py-modules = ["main", "companion_server"]
 # This is an application, not a conventional importable library — the packages
 # below are the runtime modules, discovered explicitly rather than via flat
 # auto-discovery (which would sweep in tests/, eval/, and scratch dirs).
 packages = [
     "agentic_core",
+    "agentic_core.companion",
     "capabilities",
     "capabilities.system",
     "capabilities.developer",

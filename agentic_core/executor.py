@@ -60,25 +60,50 @@ pyautogui.FAILSAFE = True
 
 def _sanitize_shell_cmd(command: str) -> str:
     """
-    Fix 1.1: Guards against shell injection via LLM-generated payloads.
-    Scans for chain operators (&&, ||, ;) and raises ValueError if found.
-    Single pipes (|) are allowed for benign CLI usage (dir | findstr).
-
-    GUI-prefix commands (start, explorer, notepad) bypass this check
-    because they are deterministic application launchers, not LLM payloads.
+    Reject shell syntax at the legacy research boundary, including GUI launchers.
+    This remains a supervised legacy interface, not the companion's typed tools.
     """
-    GUI_PREFIXES = ('start ""', 'start "', 'explorer ', 'notepad ')
-    if any(command.strip().startswith(p) for p in GUI_PREFIXES):
-        return command  # Whitelisted GUI launchers, skip injection check
-
-    CHAIN_OPERATORS = ['&&', '||', ';']
+    if not isinstance(command, str) or not command.strip() or len(command) > 4000:
+        raise ValueError('[Executor] Security: invalid command — injection rejected.')
+    CHAIN_OPERATORS = ['&', '|', ';', '<', '>', '^', '\r', '\n', '\x00', '`', '$', '%', '!']
     for op in CHAIN_OPERATORS:
         if op in command:
             _logger.error(f"SECURITY BLOCK: Shell chain operator '{op}' rejected: '{command[:80]}'")
             raise ValueError(
                 f"[Executor] Security: Shell chain operator '{op}' in command — injection rejected."
             )
+    # Extension aliases and a single command are enough to bypass substring blocklists.
+    first = command.strip().split()[0].strip('"\'').replace('\\', '/').rsplit('/', 1)[-1].lower()
+    executable = first.rsplit('.', 1)[0] if '.' in first else first
+    forbidden = {'cmd', 'powershell', 'pwsh', 'format', 'diskpart', 'wscript', 'cscript',
+                 'mshta', 'rundll32', 'reg', 'shutdown', 'bcdedit', 'vssadmin', 'icacls', 'call', 'for', 'if'}
+    if executable in forbidden:
+        raise ValueError('[Executor] Security: command interpreter or privileged tool — injection rejected.')
+    if executable == 'start':
+        tokens = re.findall(r'"[^"]*"|[^\s"]+', command.strip())
+        # The legacy launcher supports a fixed application name, never a nested command.
+        if len(tokens) < 3 or tokens[1] != '""' or tokens[2].strip('"').lower() not in {
+                'chrome', 'chrome.exe', 'msedge', 'msedge.exe', 'firefox', 'firefox.exe',
+                'notepad', 'notepad.exe', 'explorer', 'explorer.exe', 'code', 'code.exe'}:
+            raise ValueError('[Executor] Security: unsupported start target — injection rejected.')
     return command
+
+
+def _expand_shell_paths(command: str) -> str:
+    """Resolve only declared path variables; never interpolate credentials into a command/log."""
+    allowed = {'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'PROGRAMFILES',
+               'PROGRAMFILES(X86)', 'WINDIR', 'SYSTEMROOT'}
+
+    def expand(match):
+        name = match.group(1).upper()
+        if name not in allowed:
+            raise ValueError('[Executor] Security: only known path environment variables may be expanded.')
+        value = next((value for key, value in os.environ.items() if key.upper() == name), None)
+        if value is None:
+            raise ValueError('[Executor] Selected path environment variable is unavailable.')
+        return value
+
+    return re.sub(r'%([^%]+)%', expand, command)
 
 
 def _is_safe_command(command: str) -> bool:
@@ -123,7 +148,7 @@ def _resolve_url_template(step: dict, default_platform: str = "google") -> tuple
 _SAFE_TO_REPEAT = frozenset({"InformationRetrievalIntent", "ConversationalIntent", "ContinuationIntent"})
 
 
-def execute_pipeline(validated_steps: list, cancel_event=None) -> str:
+def execute_pipeline(validated_steps: list, cancel_event=None, *, allow_repair=True) -> str:
     """
     Sequentially executes an array of validated JSON intents.
     Halts immediately if any single step fails or if the session is cancelled.
@@ -140,7 +165,7 @@ def execute_pipeline(validated_steps: list, cancel_event=None) -> str:
     for index, step in enumerate(validated_steps):
         step_success = False
         last_error = None
-        for attempt in range(3):
+        for attempt in range(3 if allow_repair else 1):
             if cancel_event and cancel_event.is_set():
                 print("[RELIABILITY] ABORTING Executor: Cancellation signal detected.")
                 return "Mission interrupted by system."
@@ -406,12 +431,12 @@ def execute_pipeline(validated_steps: list, cancel_event=None) -> str:
                             raw_value = str(value).strip() if value else ""
                             if raw_value:
                                 # Expand env vars in value and quote paths with spaces
-                                expanded_value = os.path.expandvars(raw_value)
+                                expanded_value = _expand_shell_paths(raw_value)
                                 if " " in expanded_value and not expanded_value.startswith('"'):
                                     expanded_value = f'"{expanded_value}"'
-                                safe_target = f"{os.path.expandvars(payload)} {expanded_value}".strip()
+                                safe_target = f"{_expand_shell_paths(payload)} {expanded_value}".strip()
                             else:
-                                safe_target = os.path.expandvars(payload)
+                                safe_target = _expand_shell_paths(payload)
 
                             if is_visual:
                                 safe_target = re.sub(r'^(?:dir|ls)\s+', 'explorer ', safe_target, flags=re.IGNORECASE)
@@ -592,10 +617,14 @@ def execute_pipeline(validated_steps: list, cancel_event=None) -> str:
                                 # ── STANDARD SYNCHRONOUS CLI EXECUTION WITH REACT LOOP ──
                                 # One run only: a command that failed part-way may already
                                 # have acted, so the failure is reported instead of repeated.
+                                if cmd.strip().lower() in ("date", "time"):
+                                    cmd = cmd.strip() + " /t"  # bare date/time would wait for input
                                 authorize_action(step)
+                                _sanitize_shell_cmd(cmd)
                                 try:
                                     process = subprocess.Popen(
                                         cmd, shell=True, cwd=current_cwd,
+                                        stdin=subprocess.DEVNULL,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                         text=True, bufsize=1, universal_newlines=True,
                                         start_new_session=True
@@ -605,8 +634,13 @@ def execute_pipeline(validated_steps: list, cancel_event=None) -> str:
                                         # Protect ASGI Threadpool: Maximum 15 second lock per command.
                                         step_stdout, step_stderr = process.communicate(timeout=15)
                                     except subprocess.TimeoutExpired:
-                                        print("      [Progress] Command exceeded 15s. Detaching to background.")
-                                        master_stdout_buffer += "Command detached and running in background."
+                                        process.kill()
+                                        try:
+                                            process.communicate(timeout=2)
+                                        except subprocess.TimeoutExpired:
+                                            pass
+                                        return (f"ERROR Step {index+1}.{action_idx+1}: Command failed: it did not finish "
+                                                "in 15 seconds and was stopped. It may have partly run.")
                                     else:
                                         if process.returncode != 0:
                                             detail = (step_stderr or "").strip()[:300] or "no error output"
@@ -944,7 +978,7 @@ def _classify_result(result: str, step_observations: list) -> str:
     return FAILURE_CATEGORY_SUCCESS
 
 
-def _run_and_observe(validated_steps: list, cancel_event) -> tuple:
+def _run_and_observe(validated_steps: list, cancel_event, *, allow_repair=True) -> tuple:
     """One full execute_pipeline() call + its before/after snapshot diff and
     per-step postcondition observations. Extracted so both the initial run
     and any bounded replan attempt share identical logic."""
@@ -959,7 +993,10 @@ def _run_and_observe(validated_steps: list, cancel_event) -> tuple:
     except AuthorizationDenied as exc:
         return f"ERROR authorization: {exc}", {}, []
     before = capture_state_snapshot()
-    result = execute_pipeline(validated_steps, cancel_event=cancel_event)
+    if allow_repair:
+        result = execute_pipeline(validated_steps, cancel_event=cancel_event)
+    else:
+        result = execute_pipeline(validated_steps, cancel_event=cancel_event, allow_repair=False)
 
     # Fix P1-4.3 (from an independent Gate-2 review of P1-1 —
     # _context_packs/P1-1_review_gate2_secondparty.md /
@@ -1002,17 +1039,21 @@ def _run_and_observe(validated_steps: list, cancel_event) -> tuple:
     return result, snapshot_diff, step_observations
 
 
-def execute_pipeline_observed(validated_steps: list, cancel_event=None) -> dict:
+def execute_pipeline_observed(validated_steps: list, cancel_event=None, *, allow_repair=True) -> dict:
     """Execute and observe supported action postconditions, with bounded retries.
 
     Every attempt passes authorization again. Predicates are derived from the action;
-    planner hints cannot verify success. Retries are not an exactly-once guarantee."""
-    result, snapshot_diff, step_observations = _run_and_observe(validated_steps, cancel_event)
+    planner hints cannot verify success. Retries are not an exactly-once guarantee.
+    allow_repair=False runs an approved plan once, exactly as reviewed."""
+    if allow_repair:
+        result, snapshot_diff, step_observations = _run_and_observe(validated_steps, cancel_event)
+    else:
+        result, snapshot_diff, step_observations = _run_and_observe(validated_steps, cancel_event, allow_repair=False)
     category = _classify_result(result, step_observations)
     attempts = 1
     replanned = False
 
-    while category == FAILURE_CATEGORY_POSTCONDITION_MISMATCH and attempts <= MAX_REPLANS:
+    while allow_repair and category == FAILURE_CATEGORY_POSTCONDITION_MISMATCH and attempts <= MAX_REPLANS:
         _logger.info(
             f"[observation] Postcondition mismatch detected — bounded replan "
             f"attempt {attempts}/{MAX_REPLANS}."

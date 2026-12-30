@@ -11,6 +11,7 @@ from unittest.mock import patch, MagicMock
 from config.settings import BrainConfig
 
 class TestBrainConfig:
+    @patch('config.settings.OFFLINE', False)
     @patch('langchain_ollama.ChatOllama')
     @patch.dict(os.environ, {"OLLAMA_MODEL": "test-model"})
     def test_get_local_llm(self, MockChatOllama):
@@ -26,11 +27,13 @@ class TestBrainConfig:
     # instead of the None/single-key result the test expected. Not a flaw in
     # the rotation feature; a pre-existing test-isolation gap the new env var
     # was the first thing to actually expose.
+    @patch('config.settings.OFFLINE', False)
     @patch('langchain_groq.ChatGroq')
     @patch.dict(os.environ, {"GROQ_API_KEY": "fake-key", "GROQ_MODEL": "fake-model"}, clear=True)
     def test_get_cloud_llm_with_key(self, MockChatGroq):
         llm = BrainConfig.get_cloud_llm(max_tokens=456)
-        MockChatGroq.assert_called_once_with(model_name="fake-model", groq_api_key="fake-key", temperature=0, max_tokens=456)
+        MockChatGroq.assert_called_once_with(model_name="fake-model", groq_api_key="fake-key", temperature=0,
+                                            max_tokens=456, timeout=10, max_retries=0)
         assert llm == MockChatGroq.return_value
 
     @patch.dict(os.environ, {"GROQ_API_KEY": ""}, clear=True)
@@ -62,18 +65,11 @@ class TestBrainConfig:
         mock_cloud_instance = MagicMock()
         mock_cloud.return_value = mock_cloud_instance
         
-        # Setup mock future for successful ping
-        mock_future = MagicMock()
-        mock_future.result.return_value = "pong"
-        mock_executor = MagicMock()
-        mock_executor.__enter__.return_value = mock_executor
-        mock_executor.submit.return_value = mock_future
-        mock_pool.return_value = mock_executor
-
         llm = BrainConfig.get_routed_llm("what is the weather")
-        
-        assert llm == mock_cloud_instance
-        mock_executor.submit.assert_called_once()
+        mock_cloud_instance.invoke.assert_not_called()  # No speculative network ping.
+        assert llm.invoke('actual request') == mock_cloud_instance.invoke.return_value
+        mock_cloud_instance.invoke.assert_called_once_with('actual request')
+        mock_pool.assert_not_called()
         mock_local.assert_not_called()
 
     @patch('system_services.privacy_router.privacy_guard.analyze')
@@ -84,18 +80,15 @@ class TestBrainConfig:
         import concurrent.futures
         mock_analyze.return_value = {"route": "cloud", "reason": "Safe"}
         mock_cloud.return_value = MagicMock()
-        mock_local.return_value = "local_fallback"
-        
-        mock_future = MagicMock()
-        mock_future.result.side_effect = concurrent.futures.TimeoutError("Timeout")
-        mock_executor = MagicMock()
-        mock_executor.__enter__.return_value = mock_executor
-        mock_executor.submit.return_value = mock_future
-        mock_pool.return_value = mock_executor
+        mock_cloud.return_value.invoke.side_effect = concurrent.futures.TimeoutError('Timeout')
+        mock_local.return_value.invoke.return_value = 'local_fallback'
 
         llm = BrainConfig.get_routed_llm("weather")
-        assert llm == "local_fallback"
+        assert llm.invoke('weather') == 'local_fallback'
         mock_local.assert_called_once()
+        mock_cloud.return_value.invoke.assert_called_once_with('weather')
+        mock_local.return_value.invoke.assert_called_once_with('weather')
+        mock_pool.assert_not_called()
 
     @patch('system_services.privacy_router.privacy_guard.analyze')
     @patch('config.settings.BrainConfig.get_cloud_llm')
@@ -104,15 +97,11 @@ class TestBrainConfig:
     def test_get_routed_llm_cloud_fallback_exception(self, mock_pool, mock_local, mock_cloud, mock_analyze):
         mock_analyze.return_value = {"route": "cloud", "reason": "Safe"}
         mock_cloud.return_value = MagicMock()
-        mock_local.return_value = "local_fallback"
-        
-        mock_future = MagicMock()
-        mock_future.result.side_effect = Exception("API down")
-        mock_executor = MagicMock()
-        mock_executor.__enter__.return_value = mock_executor
-        mock_executor.submit.return_value = mock_future
-        mock_pool.return_value = mock_executor
+        mock_cloud.return_value.invoke.side_effect = RuntimeError('API down')
+        mock_local.return_value.invoke.return_value = 'local_fallback'
 
         llm = BrainConfig.get_routed_llm("weather")
-        assert llm == "local_fallback"
+        assert llm.invoke('weather') == 'local_fallback'
         mock_local.assert_called_once()
+        mock_local.return_value.invoke.assert_called_once_with('weather')
+        mock_pool.assert_not_called()

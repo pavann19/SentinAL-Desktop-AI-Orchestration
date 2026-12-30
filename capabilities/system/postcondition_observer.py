@@ -1,3 +1,4 @@
+import math
 import os
 import time
 from dataclasses import dataclass
@@ -32,7 +33,8 @@ def _settle_timeout_ms(expected: dict) -> float:
     is byte-for-byte the pre-settle behaviour — polling is strictly opt-in, set
     by the derivation site that knows the action is timing-sensitive."""
     try:
-        return max(0.0, float(expected.get("settle_timeout_ms", 0) or 0))
+        value = float(expected.get("settle_timeout_ms", 0) or 0)
+        return min(30000, max(0.0, value)) if math.isfinite(value) else 0.0
     except (TypeError, ValueError):
         return 0.0
 
@@ -52,11 +54,11 @@ def _poll_until_verified(check, timeout_ms: float) -> Observation:
     if observation.verified or timeout_ms <= 0:
         return observation
 
-    deadline = time.time() + (timeout_ms / 1000.0)
-    while time.time() < deadline:
-        remaining = deadline - time.time()
+    deadline = time.monotonic() + (timeout_ms / 1000.0)
+    while time.monotonic() < deadline:
+        remaining = deadline - time.monotonic()
         time.sleep(min(_POLL_INTERVAL_MS / 1000.0, max(0.0, remaining)))
-        if time.time() >= deadline:
+        if time.monotonic() >= deadline:
             break
         observation = check()
         if observation.verified:
@@ -119,6 +121,8 @@ def observe_postcondition(expected: dict) -> Observation:
             start_time = time.time()
             try:
                 processes = process_manager.list_processes(name_filter=process_name)
+                if not getattr(processes, 'available', True):
+                    raise RuntimeError('Process enumeration unavailable or incomplete')
                 latency_ms = (time.time() - start_time) * 1000
                 if processes:
                     # Look for case-insensitive match just to be safe
@@ -134,6 +138,8 @@ def observe_postcondition(expected: dict) -> Observation:
             start_time = time.time()
             try:
                 processes = process_manager.list_processes(name_filter=process_absent)
+                if not getattr(processes, 'available', True):
+                    raise RuntimeError('Process enumeration unavailable or incomplete')
                 latency_ms = (time.time() - start_time) * 1000
                 matching = [p for p in processes if process_absent.lower() in p["name"].lower()]
                 if matching:
@@ -146,7 +152,11 @@ def observe_postcondition(expected: dict) -> Observation:
             path = expected["path_exists"]
             start_time = time.time()
             try:
-                found = os.path.exists(path)
+                try:
+                    os.stat(path, follow_symlinks=False)
+                    found = True
+                except FileNotFoundError:
+                    found = False
                 latency_ms = (time.time() - start_time) * 1000
                 return Observation(
                     verified=found, tier_used="filesystem", confidence=1.0, latency_ms=latency_ms,
@@ -159,7 +169,11 @@ def observe_postcondition(expected: dict) -> Observation:
             path = expected["path_absent"]
             start_time = time.time()
             try:
-                still_there = os.path.exists(path)
+                try:
+                    os.stat(path, follow_symlinks=False)
+                    still_there = True
+                except FileNotFoundError:
+                    still_there = False
                 latency_ms = (time.time() - start_time) * 1000
                 return Observation(
                     verified=not still_there, tier_used="filesystem", confidence=1.0, latency_ms=latency_ms,

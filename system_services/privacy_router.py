@@ -1,6 +1,7 @@
 import logging
 import os
 import re
+from logging.handlers import RotatingFileHandler
 
 # ── Logging Setup ─────────────────────────────────────────────────────────────
 from config.paths import LOGS_DIR  # Resolves to AppData\SentinAL\logs in prod
@@ -8,13 +9,14 @@ from config.paths import LOGS_DIR  # Resolves to AppData\SentinAL\logs in prod
 privacy_logger = logging.getLogger("PrivacyAudit")
 privacy_logger.setLevel(logging.INFO)
 if not privacy_logger.handlers:
-    _handler = logging.FileHandler(
-        os.path.join(LOGS_DIR, "privacy_audit.log")
+    _handler = RotatingFileHandler(
+        os.path.join(LOGS_DIR, "privacy_audit.log"), maxBytes=1_000_000, backupCount=3, encoding='utf-8'
     )
     _handler.setFormatter(
         logging.Formatter('%(asctime)s - [PRIVACY] - %(message)s')
     )
     privacy_logger.addHandler(_handler)
+privacy_logger.propagate = False
 
 
 class PrivacyRouter:
@@ -129,51 +131,51 @@ class PrivacyRouter:
         for pattern in self.path_patterns:
             if re.search(pattern, normalized, re.IGNORECASE):
                 result = {"route": "local", "reason": f"Path signature detected: '{pattern}'"}
-                privacy_logger.info(f"LOCAL | {result['reason']} | chars={len(query)}")
+                privacy_logger.info('LOCAL | %s | query_chars=%d', result['reason'], len(query))
                 return result
 
         for folder in self.sensitive_folders:
             if folder in normalized:
                 result = {"route": "local", "reason": f"Sensitive folder detected: '{folder}'"}
-                privacy_logger.info(f"LOCAL | {result['reason']} | chars={len(query)}")
+                privacy_logger.info('LOCAL | %s | query_chars=%d', result['reason'], len(query))
                 return result
 
         # 2. Check system commands — Fix 3.3: uniform \b word boundary on all entries
         for cmd in self.system_commands:
             if re.search(rf'\b{re.escape(cmd)}\b', normalized):
                 result = {"route": "local", "reason": f"System command detected: '{cmd}'"}
-                privacy_logger.info(f"LOCAL | {result['reason']} | chars={len(query)}")
+                privacy_logger.info('LOCAL | %s | query_chars=%d', result['reason'], len(query))
                 return result
 
         # 3. Check PII patterns
         for pattern in self.pii_patterns:
             if re.search(pattern, query):  # case-sensitive for accuracy
                 result = {"route": "local", "reason": "PII Regex match (Email/Phone/CC/ID)"}
-                privacy_logger.info(f"LOCAL | {result['reason']} | chars={len(query)}")
+                privacy_logger.info('LOCAL | %s | query_chars=%d', result['reason'], len(query))
                 return result
 
         term = self.sensitive_terms.search(normalized)
         if term:
             result = {"route": "local", "reason": f"Sensitive term: '{term.group(0)}'"}
-            privacy_logger.info(f"LOCAL | {result['reason']} | chars={len(query)}")
+            privacy_logger.info('LOCAL | %s | query_chars=%d', result['reason'], len(query))
             return result
 
         for kw in self.pii_keywords:
             if kw in normalized:
                 result = {"route": "local", "reason": f"Sensitive keyword: '{kw}'"}
-                privacy_logger.info(f"LOCAL | {result['reason']} | chars={len(query)}")
+                privacy_logger.info('LOCAL | %s | query_chars=%d', result['reason'], len(query))
                 return result
 
         # 4. Check credential patterns (JWT, API keys, token formats)
         for pattern in self.credential_patterns:
             if re.search(pattern, query, re.IGNORECASE):
                 result = {"route": "local", "reason": "Credential/Token pattern detected"}
-                privacy_logger.info(f"LOCAL | {result['reason']} | chars={len(query)}")
+                privacy_logger.info('LOCAL | %s | query_chars=%d', result['reason'], len(query))
                 return result
 
         # Default to Cloud if safe
         result = {"route": "cloud", "reason": "Clear: No sensitive architecture or PII detected."}
-        privacy_logger.info(f"CLOUD | {result['reason']} | chars={len(query)}")
+        privacy_logger.info('CLOUD | %s | query_chars=%d', result['reason'], len(query))
         return result
 
 

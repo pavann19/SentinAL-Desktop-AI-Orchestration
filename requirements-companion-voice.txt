@@ -1,0 +1,6 @@
+-r requirements-companion.txt
+# Optional source/runtime voice profile. Model weights must already be cached.
+numpy==2.4.3
+scipy==1.17.1
+httpx==0.28.1
+faster-whisper==1.2.1

@@ -13,6 +13,7 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import pytest
+from unittest.mock import AsyncMock, patch
 
 _TEST_TOKEN = "unit-test-token-do-not-use-in-production"
 
@@ -25,7 +26,15 @@ def client():
     import main
     main.API_TOKEN = _TEST_TOKEN
     from fastapi.testclient import TestClient
-    return TestClient(main.app)
+    # Rate-limit tests exercise the real route/auth/middleware. Repeating a
+    # real OS/LLM pipeline 30 times tests unrelated work and stalls the suite.
+    # Pipeline correctness has separate integration tests.
+    with patch("capabilities.system.api_wrapper.process_command", new=AsyncMock(
+        return_value={"validation": "Approved", "execution": "Success", "response": "test"}
+    )):
+        test_client = TestClient(main.app)
+        yield test_client
+        test_client.close()
 
 
 @pytest.fixture(autouse=True)

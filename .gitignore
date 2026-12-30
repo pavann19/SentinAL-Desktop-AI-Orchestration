@@ -26,6 +26,15 @@ eval/intent_eval_results.json
 
 # Local API auth token (generated at runtime, never commit)
 .sentinal_token
+.companion_token
+**/.companion_token
+/build/
+/pip-*/
+sentinal-ui/release-companion/
+_evidence/companion-20261114/build-env/
+_evidence/companion-20261114/build-temp/
+_evidence/companion-20261114/*temp*/
+_evidence/companion-20261114/*scratch*/
 
 docs/reports/CODEBASE_ANALYSIS.md
 docs/reports/
