@@ -30,6 +30,8 @@ def test_default_correction_does_not_load_or_call_a_model(monkeypatch):
 
 
 def test_optional_correction_timeout_is_bounded_and_has_no_backlog(monkeypatch):
+    import langchain_core.messages  # noqa: F401  Loaded up front so its first import is not timed.
+
     import interfaces.voice.nlp_correction as module
     monkeypatch.setenv('SENTINAL_NEURAL_CORRECTION', '1')
     monkeypatch.setattr(module, '_CORRECTION_TIMEOUT', 0.03)
