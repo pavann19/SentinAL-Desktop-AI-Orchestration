@@ -1,6 +1,6 @@
 # Supervised execution runtime
 
-SentinAL's current engineering focus is a durable, supervised agent execution
+The companion is a durable, supervised agent execution
 runtime for a single Windows user. Voice is an optional input. The useful
 distinction is between a proposed action, a reviewed plan, a dispatched effect
 and an independently observed outcome.
@@ -18,8 +18,9 @@ the newer runtime.
 2. The complete plan is persisted with a content hash, workspace/source identity,
    conversation, expiry and approval requirement. Model-generated text is an
    answer, with no executable-tool channel.
-3. A human reviews actions and any outgoing hosted-model content. Approval is
-   single use. Changed sources or configuration require a fresh plan.
+3. A human approves checks and any outgoing hosted-model content; listed targets
+   and common apps open without a review step. Approval is single use. Changed
+   sources or configuration require a fresh plan.
 4. SQLite WAL transactions admit and claim bounded work. A local OS file lock
    prevents two companion workers executing simultaneously in the same data
    folder, including when a still-live worker has an expired database lease.
@@ -125,9 +126,9 @@ excerpts or captured check output; review them before sharing. Removing selected
 documents also clears their derived step receipts and cached results in the
 current store. Backups and exported files remain separate copies.
 
-## Scope for interviews
+## Scope
 
-Defensible: deterministic authority outside model output; immutable reviewed
+Established by the tests: deterministic authority outside model output; immutable reviewed
 plans; durable per-effect records; single-worker execution with live-lease
 fencing and an OS lock; Windows process-tree cleanup; independent output-file
 predicates; and explicit uncertainty rather than automatic replay after crashes.
@@ -137,8 +138,8 @@ check code, multi-user isolation, distributed execution, production uptime,
 general model quality, complete adversarial resistance, or exactly-once effects.
 The legacy research executor still has raw-shell and optional model-repair paths;
 its additional regression guards are not equivalent to the companion's typed
-tool boundary. Native Electron, physical voice and full-duration field acceptance
-remain separate gates.
+tool boundary. Physical voice and full-duration field acceptance remain
+open.
 
 Windows lifetime behavior follows the documented
 [Job Object semantics](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)

@@ -11,7 +11,7 @@ from interfaces.voice.wake_intelligence import WakeIntelligenceEngine
 
 
 @pytest.mark.parametrize('command', [
-    "What's the time now?", r'open C:\Users\Pavan\Report.txt',
+    "What's the time now?", r'open C:\Users\Example\Report.txt',
     'open https://example.com/a?q=Jarvis', 'type Hello, Jarvis!',
 ])
 def test_wake_extraction_preserves_command(command):

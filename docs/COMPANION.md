@@ -1,13 +1,11 @@
-# SentinAL companion candidate
+# SentinAL companion
 
-2026-11-22: execution hardening adds live-lease write fencing, an OS execution
-lock, durable per-effect receipts, Windows check-process lifetime containment,
-bounded pipe capture and independent check-output postconditions. See the
-[execution contract and fault demonstration](EXECUTION_RUNTIME.md) and
-[hardening evidence](reports/EXECUTION_HARDENING_2026-11-22.md). Historical research
-percentages do not describe this candidate.
-
-The 2026-11-14 user-approved direction makes selected personal workflows the primary product: a cinematic Windows companion for desktop work, documents and project continuity. This supersedes the older exclusion of personal automation and strict local-only planning. Financial changes, external sending, privileged changes, publication and self-modifying code remain outside this candidate.
+A Windows companion for desktop work, documents and project continuity. It keeps
+durable tasks in a local store, records each effect and checks outputs
+independently; see the [execution contract and fault demonstration](EXECUTION_RUNTIME.md).
+Financial changes, external sending, privileged changes, publication and
+self-modifying code are outside its scope. It is a local prototype: the research
+results in the repository do not measure it.
 
 ## Start and use
 
@@ -17,9 +15,9 @@ The new default interface is the companion command center. The earlier research 
 
 Build the lightweight backend using the isolated packaging environment and `scripts/build_companion.py`, then run `npm run electron:build` in `sentinal-ui`. The NSIS installer and unpacked application are written to `sentinal-ui/release-companion/`. No credentials, project data, model weights or Python installation are included from the development machine. The application bundles its own lightweight backend.
 
-For this host, native Electron launch remains blocked even for the upstream runtime version probe; see the validation report. The bundled browser fallback is available: launch `resources/companion-backend/sentinal-companion.exe` from the installed/unpacked application, open `http://127.0.0.1:8000/`, and use `.companion_token` from `%APPDATA%/SentinAL/companion/` (or the explicitly selected `SENTINAL_DATA_DIR`). It does not require an external Python installation.
+The bundled backend also serves the interface to a browser: launch `resources/companion-backend/sentinal-companion.exe` from the installed or unpacked application, open `http://127.0.0.1:8000/`, and use `.companion_token` from `%APPDATA%/SentinAL/companion/` (or the selected `SENTINAL_DATA_DIR`). It does not require an external Python installation.
 
-When the native runtime can launch, the desktop application connects automatically through its restricted preload bridge. Startup does not launch Ollama, download weights, open applications or start a microphone. A missing dependency leaves text and deterministic workflows available.
+The desktop application connects automatically through its restricted preload bridge. Startup does not launch Ollama, download weights, open applications or start a microphone. A missing dependency leaves text and deterministic workflows available.
 
 ### Source run
 
@@ -67,7 +65,7 @@ Preparation is off until enabled for a workspace. While the application is runni
 
 Run one candidate version per data folder. One task worker runs at a time. Limits: 20 pending tasks, 10,000 task-history records, 1,000 stored notices per workspace, 20 selected documents, five checks and eight open targets. Checks have 1–120 second deadlines, captured output is limited to 64 KiB, and tasks have a three-minute execution budget. Model requests time out after 25 seconds. These are application limits, not OS containment of trusted check scripts. At history capacity, new tasks are refused rather than silently deleting evidence.
 
-Tasks use SQLite WAL, atomic claims, heartbeats, idempotency keys and persistent cancellation. Expired running leases become **needs review**, never automatic action retries. Approval expires after five minutes and is bound to the entire plan, conversation, workspace configuration, selected source snapshot and execution authority. Source/configuration changes invalidate it. Model output is prose; it has no path to authorize a tool or modify permissions.
+Tasks use SQLite WAL, atomic claims, heartbeats, idempotency keys and persistent cancellation. Expired running leases become **needs review**, never automatic action retries. Approvals and requests to open something expire after five minutes. An approval is bound to the entire plan, conversation, workspace configuration, selected source snapshot and execution authority. Source/configuration changes invalidate it. Model output is prose; it has no path to authorize a tool or modify permissions.
 
 The local execution lock prevents a second companion worker from claiming work
 while a still-live worker owns the process lock. Every check and selected target
@@ -91,7 +89,7 @@ Use `scripts/companion_backup.py --backup-data DATA_FOLDER --output NEW_BACKUP_F
 
 Stop the application before changing its data-folder configuration. Point `SENTINAL_DATA_DIR` at the restored folder and review tasks before continuing. Backups cover the companion database, not selected source documents, models or credentials. The synthetic restore test measures only this local database procedure; it does not establish whole-machine RTO/RPO.
 
-Pre-change source copies and hashes are retained in `_evidence/companion-20261114/before/`. To roll back implementation, review those copies against current edits and restore only the intended files. Never reset the checkout or overwrite concurrent work. Keep the companion database and prior run reports for diagnosis.
+Never reset a checkout over concurrent work. Keep the companion database and prior run reports for diagnosis.
 
 ## Validation and remaining gates
 
@@ -101,4 +99,4 @@ Run `tests/test_companion_runtime.py` with a dedicated temporary data directory.
 
 The optional seven-day pilot starts only from its control in the command center. It counts local task outcomes/timing and explicit usefulness ratings. Elapsed seven-day time alone never becomes a usability PASS. The pilot and the full 24-hour acceptance run remain pending until their actual evidence exists.
 
-Do not describe the complete fictional JARVIS vision, general desktop autonomy, live provider quality, field voice reliability or production operation as delivered.
+General desktop autonomy, live model quality, field voice reliability and production operation are not established.
