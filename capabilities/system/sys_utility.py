@@ -1,7 +1,6 @@
 import re
 import subprocess
 
-
 # A negated or reversed command is refused: matching it to its opposite would act
 # against the request.
 _REVERSALS = re.compile(r"\b(?:don'?t|do not|never|not|unmute|disable|turn off|switch off)\b")
