@@ -108,7 +108,12 @@ class TestEventBusLoop:
         task = asyncio.create_task(
             event_bus_loop(on_event=lambda t: seen.append(t["task_id"]), memory=mem, interval=0.01)
         )
-        await asyncio.sleep(0.08)
+        # The first pass loads a module, which can be slow on a busy machine.
+        for _ in range(500):
+            if seen:
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.08)  # Further passes must not fire it again.
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
