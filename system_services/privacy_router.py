@@ -76,8 +76,22 @@ class PrivacyRouter:
             r'\b(?:\d[ -]*?){13,16}\b',                     # Credit Card (13-16 digits)
             r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b',  # Email
             r'\b(?:\+\d{1,3}[- ]?)?\(?\d{3}\)?[- ]?\d{3}[- ]?\d{4}\b',  # Phone
-            r'\b(?:\d{1,3}\.){3}\d{1,3}\b'                  # IP Address
+            r'\b(?:\d{1,3}\.){3}\d{1,3}\b',                 # IP Address
+            r'(?<![\w+])\+\d{1,3}[ -]?\d[\d -]{6,12}\d(?!\d)',  # International phone
+            r'\b[6-9]\d{4}[ -]?\d{5}\b',                          # Indian mobile
+            r'\b\d{4}[ -]?\d{4}[ -]?\d{4}\b',                      # 12-digit national ID
+            r'(?i)\b\d{1,5}[a-z]?,? (?:[a-z]+ ){1,3}(?:street|road|avenue|lane|boulevard)\b',
+            r'(?i)\b[a-zäöüß]+(?:straße|strasse|gasse)\s+\d{1,4}\b',
         ]
+
+        # Personal details that have no fixed format. Names cannot be detected
+        # this way; this is a keyword check, not a classifier.
+        self.sensitive_terms = re.compile(
+            r"\b(?:password|passwd|pwd|passcode|passwort|kennwort|otp|cvv|passport|aadhaa?r|"
+            r"date of birth|dob|born on|salary|gehalt|i live at|my address|home address|"
+            r"diabet\w*|diagnos(?:is|ed)|medication|prescription|pregnan\w*|blood pressure|"
+            r"insurance number|tax id)\b"
+        )
 
         self.pii_keywords = [
             "my password", "my bank", "credit card", "debit card",
@@ -95,6 +109,12 @@ class PrivacyRouter:
             r'eyJ[A-Za-z0-9-_=]+\.eyJ[A-Za-z0-9-_=]+\.[A-Za-z0-9-_.+/=]+',  # JWT
             r'\bsk-[A-Za-z0-9]{32,}',                       # OpenAI API key prefix
             r'\bgsk_[A-Za-z0-9]{32,}',                      # Groq API key prefix
+            r'\bsk-[A-Za-z0-9_-]{20,}',                      # Project and service keys
+            r'\bgh[pousr]_[A-Za-z0-9]{30,}',                 # GitHub tokens
+            r'\bgithub_pat_[A-Za-z0-9_]{30,}',
+            r'\bAKIA[0-9A-Z]{16}\b',                         # AWS access key ID
+            r'\bxox[baprs]-[A-Za-z0-9-]{10,}',               # Slack tokens
+            r'\b(?:token|api[_ -]?key|secret)\s*[:=]\s*\S+',
         ]
 
     def analyze(self, query: str) -> dict:
@@ -109,45 +129,51 @@ class PrivacyRouter:
         for pattern in self.path_patterns:
             if re.search(pattern, normalized, re.IGNORECASE):
                 result = {"route": "local", "reason": f"Path signature detected: '{pattern}'"}
-                privacy_logger.info(f"LOCAL | {result['reason']} | query='{query[:60]}'")
+                privacy_logger.info(f"LOCAL | {result['reason']} | chars={len(query)}")
                 return result
 
         for folder in self.sensitive_folders:
             if folder in normalized:
                 result = {"route": "local", "reason": f"Sensitive folder detected: '{folder}'"}
-                privacy_logger.info(f"LOCAL | {result['reason']} | query='{query[:60]}'")
+                privacy_logger.info(f"LOCAL | {result['reason']} | chars={len(query)}")
                 return result
 
         # 2. Check system commands — Fix 3.3: uniform \b word boundary on all entries
         for cmd in self.system_commands:
             if re.search(rf'\b{re.escape(cmd)}\b', normalized):
                 result = {"route": "local", "reason": f"System command detected: '{cmd}'"}
-                privacy_logger.info(f"LOCAL | {result['reason']} | query='{query[:60]}'")
+                privacy_logger.info(f"LOCAL | {result['reason']} | chars={len(query)}")
                 return result
 
         # 3. Check PII patterns
         for pattern in self.pii_patterns:
             if re.search(pattern, query):  # case-sensitive for accuracy
                 result = {"route": "local", "reason": "PII Regex match (Email/Phone/CC/ID)"}
-                privacy_logger.info(f"LOCAL | {result['reason']} | query='{query[:60]}'")
+                privacy_logger.info(f"LOCAL | {result['reason']} | chars={len(query)}")
                 return result
+
+        term = self.sensitive_terms.search(normalized)
+        if term:
+            result = {"route": "local", "reason": f"Sensitive term: '{term.group(0)}'"}
+            privacy_logger.info(f"LOCAL | {result['reason']} | chars={len(query)}")
+            return result
 
         for kw in self.pii_keywords:
             if kw in normalized:
                 result = {"route": "local", "reason": f"Sensitive keyword: '{kw}'"}
-                privacy_logger.info(f"LOCAL | {result['reason']} | query='{query[:60]}'")
+                privacy_logger.info(f"LOCAL | {result['reason']} | chars={len(query)}")
                 return result
 
         # 4. Check credential patterns (JWT, API keys, token formats)
         for pattern in self.credential_patterns:
             if re.search(pattern, query, re.IGNORECASE):
                 result = {"route": "local", "reason": "Credential/Token pattern detected"}
-                privacy_logger.info(f"LOCAL | {result['reason']} | query='{query[:60]}'")
+                privacy_logger.info(f"LOCAL | {result['reason']} | chars={len(query)}")
                 return result
 
         # Default to Cloud if safe
         result = {"route": "cloud", "reason": "Clear: No sensitive architecture or PII detected."}
-        privacy_logger.info(f"CLOUD | {result['reason']} | query='{query[:60]}'")
+        privacy_logger.info(f"CLOUD | {result['reason']} | chars={len(query)}")
         return result
 
 

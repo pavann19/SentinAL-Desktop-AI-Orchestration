@@ -517,7 +517,7 @@ def extract_intent(prompt: str, autonomous: bool = False) -> list:
                 print(f"[AUDIT] Ambiguous match for '{step_query}' (top candidate "
                       f"'{matched_intent}' margin={intent_data.get('margin')} < 0.05). "
                       f"Engaging tie-break LLM fallback.")
-                llm_fb = _get_routing_llm("Tie-Break Fallback")
+                llm_fb = _get_routing_llm(step_query, "Tie-Break Fallback")
                 fb_prompt = (
                     f"Categorize this short command: '{step_query}'. Which exact intent "
                     f"from this allowed list does it match? {ALLOWLIST_INTENTS}. The "
@@ -564,7 +564,7 @@ def extract_intent(prompt: str, autonomous: bool = False) -> list:
             # best and actively harmful in the 0.35-0.40 band. Dropped.
             if matched_intent == "UnknownIntent":
                 print(f"[AUDIT] Confidence too low for '{step_query}'. Engaging strict LLM fallback.")
-                llm_fb = _get_routing_llm("Confidence Fallback")
+                llm_fb = _get_routing_llm(step_query, "Confidence Fallback")
                 fb_prompt = f"Categorize this short command: '{step_query}'. Which exact intent from this allowed list does it match? {ALLOWLIST_INTENTS}. If it is a generic OS action, select GeneralizedOSIntent. Output EXACTLY a JSON array with one object containing the 'intent' key. Example: [{{\"intent\": \"InformationRetrievalIntent\"}}]"
                 try:
                     resp = llm_fb.invoke([("system", fb_prompt)])
@@ -603,7 +603,7 @@ def extract_intent(prompt: str, autonomous: bool = False) -> list:
                 past_context = "\n".join(p for p in (past_context, _semantic_context(step_query)) if p)
 
                 # --- ENHANCED EXTRACTION PROMPT (Fix 1.5) ---
-                llm_extractor = _get_routing_llm("Target Extraction")
+                llm_extractor = _get_routing_llm(f"{step_query}\n{past_context}", "Target Extraction")
                 extract_prompt = (
                     f"{past_context}\n\n"
                     f"User Request: '{step_query}'\n"
@@ -651,7 +651,7 @@ def extract_intent(prompt: str, autonomous: bool = False) -> list:
                 past_context = memory.get_context_for_prompt(limit=3)
                 past_context = "\n".join(p for p in (past_context, _semantic_context(step_query)) if p)
 
-                llm_extractor = _get_routing_llm("OS Actions Extraction")
+                llm_extractor = _get_routing_llm(f"{step_query}\n{past_context}", "OS Actions Extraction")
                 extract_prompt = f"{past_context}\n\nThe user issued an OS command: '{step_query}'. You must generate a JSON array of actions to execute this. Format: [{{\"type\": \"shell\" (or \"gui\"), \"payload\": \"cmd or hotkey\", \"value\": \"optional text\"}}]. Output ONLY the raw JSON array. See rules: Use %USERPROFILE% for paths, use forward slashes."
                 try:
                     resp = llm_extractor.invoke([("system", extract_prompt)])
@@ -667,7 +667,7 @@ def extract_intent(prompt: str, autonomous: bool = False) -> list:
                     matched_intent = "UnknownIntent"
 
             elif matched_intent in ["ProcessManagementIntent", "ProjectScaffoldIntent", "DependencyInstallIntent"]:
-                llm_extractor = _get_routing_llm("Target Extraction")
+                llm_extractor = _get_routing_llm(step_query, "Target Extraction")
                 extract_prompt = f"{SYSTEM_PROMPT}\n\nThe user issued: '{step_query}'. The intent is {matched_intent}. Generate the exact JSON object for this action. Output ONLY the raw JSON object, no markdown."
                 try:
                     resp = llm_extractor.invoke([("system", extract_prompt)])

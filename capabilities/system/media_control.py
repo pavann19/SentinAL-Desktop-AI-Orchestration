@@ -16,7 +16,7 @@ def handle_media_control(target: str, prompt: str) -> str:
     # propagating uncaught out of this function.
     try:
         from agentic_core.processor import _get_routing_llm
-        llm = _get_routing_llm("Media Action Classification")
+        llm = _get_routing_llm(prompt_text, "Media Action Classification")
         classification_prompt = (
             f"You are a Media Controller. Classify this user command: '{prompt_text}'.\n"
             "Must output EXACTLY ONE of these strings: 'volumeup', 'volumedown', 'volumemute', 'playpause', 'nexttrack', 'prevtrack'.\n"

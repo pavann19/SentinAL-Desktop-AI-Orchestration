@@ -62,7 +62,7 @@ structural rather than a matter of careful coding in each handler.
 - before/after state snapshots (`capture_state_snapshot` / `diff_snapshots`)
 - per-step postcondition checks, 3 tiers (`process`, `window`, `vlm`)
 - failure taxonomy (`_classify_result`)
-- bounded whole-pipeline replan (`MAX_REPLANS`, env `EXECUTOR_MAX_REPLANS`, default 1)
+- opt-in whole-pipeline replan (`MAX_REPLANS`, env `EXECUTOR_MAX_REPLANS`, default 0, since a replay can act twice)
 
 This is the hardest architectural piece of Phase 1, and it is done and tested.
 

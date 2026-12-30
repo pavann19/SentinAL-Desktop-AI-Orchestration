@@ -17,7 +17,7 @@ def handle_dictation(target: str, prompt: str) -> str:
     # .invoke() failure does, not propagate uncaught.
     try:
         from agentic_core.processor import _get_routing_llm
-        llm = _get_routing_llm("Dictation Payload Extraction")
+        llm = _get_routing_llm(prompt_text, "Dictation Payload Extraction")
         extraction_prompt = (
             f"You are a dictation extraction system. The user's command is: '{prompt_text}'.\n"
             "Your job is to strip away the trigger words (like 'start dictation', 'type this', 'write this down') "

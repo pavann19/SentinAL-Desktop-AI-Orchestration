@@ -223,7 +223,6 @@ class GoalGraphPlanner:
             return recipe
 
         try:
-            llm = BrainConfig.get_routed_llm(prompt, "Planner")
             plan_prompt = (
                 f"{PLANNER_SYSTEM_PROMPT}\n\n"
                 f"User Goal: '{prompt}'\n\n"
@@ -249,6 +248,9 @@ class GoalGraphPlanner:
             world = _world_context(prompt)
             if world:
                 plan_prompt = f"{plan_prompt}\n\n{world}"
+
+            # The privacy check reads everything that is about to be sent.
+            llm = BrainConfig.get_routed_llm("\n".join(p for p in (prompt, hint, world) if p), "Planner")
 
             response = llm.invoke([("system", plan_prompt)])
             steps_data = _safe_parse_plan_json(response.content)
@@ -308,7 +310,8 @@ class GoalGraphPlanner:
         )
 
         try:
-            llm = BrainConfig.get_routed_llm(failed_node.prompt, "Planner")
+            sent = (graph.goal_description, failed_node.target, failed_node.prompt, critic_feedback)
+            llm = BrainConfig.get_routed_llm("\n".join(str(p) for p in sent if p), "Planner")
             replan_prompt = (
                 f"{PLANNER_SYSTEM_PROMPT}\n\n"
                 f"Original Goal: '{graph.goal_description}'\n"

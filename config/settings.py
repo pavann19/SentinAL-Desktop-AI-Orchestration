@@ -145,9 +145,14 @@ class BrainConfig:
         return _RotatingGroqLLM(api_keys, model_name, max_tokens=max_tokens)
 
     @staticmethod
-    def get_routed_llm(prompt: str, purpose: str = "Execution"):
+    def get_routed_llm(prompt: str, purpose: str = "Execution", max_tokens: int | None = None):
         """
-        Privacy-aware routing with an automatic failover chain:
+        Privacy-aware routing with an automatic failover chain.
+
+        `prompt` is every piece of user-derived text the caller is about to send
+        (the command, history, file or terminal contents), never a label: it is
+        what the privacy check reads.
+
         1. Analyzes prompt for PII/Sensitive data via privacy_guard.
         2. If 'local' route: returns Ollama.
         3. If 'cloud' route: tries Groq, fails over to Ollama if API/Network fails.
@@ -159,13 +164,13 @@ class BrainConfig:
 
         if route == "local":
             print(f"[AUDIT] Privacy Router [{purpose}]: LOCAL-ONLY - {reason}")
-            return BrainConfig.get_local_llm()
+            return BrainConfig.get_local_llm(**({"num_predict": max_tokens} if max_tokens else {}))
 
         print(f"[AUDIT] Privacy Router [{purpose}]: CLOUD-SAFE - {reason}")
         
         # Cloud Failover Chain: Groq -> Ollama
         # V2.7 FIX: Actually invoke a ping to verify connectivity (was a no-op before)
-        cloud_llm = BrainConfig.get_cloud_llm()
+        cloud_llm = BrainConfig.get_cloud_llm(**({"max_tokens": max_tokens} if max_tokens else {}))
         if cloud_llm:
             try:
                 import concurrent.futures
@@ -178,7 +183,7 @@ class BrainConfig:
             except Exception as e:
                 print(f"[RELIABILITY] Cloud LLM ping failed ({e}). Falling back to local.")
 
-        return BrainConfig.get_local_llm()
+        return BrainConfig.get_local_llm(**({"num_predict": max_tokens} if max_tokens else {}))
 
     @staticmethod
     def get_correction_llm():

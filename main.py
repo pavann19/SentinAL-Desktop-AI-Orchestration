@@ -16,6 +16,7 @@ import time
 
 SERVER_START_TIME = time.time()
 import asyncio
+import importlib
 import json
 
 import psutil
@@ -265,12 +266,23 @@ async def lifespan(app: FastAPI):
                 active_telemetry_clients.discard(ws)
             await asyncio.sleep(5)
 
+    # Load the intent router now, off the event loop, so the first command does not
+    # pay for it.
+    async def _warm_up_router():
+        try:
+            await asyncio.to_thread(importlib.import_module, "agentic_core.router")
+        except Exception as e:
+            print(f"[RELIABILITY] Router warm-up failed; it will load on first use: {e}")
+
+    warm_up = loop.create_task(_warm_up_router())
+
     # Run STT listener in daemon thread
     start_listening(on_transcript=on_stt_transcript, on_wake=on_stt_wake, on_interrupt=on_stt_interrupt)
     loop.create_task(_watchdog())
     loop.create_task(conversation_manager.heartbeat())
 
     yield
+    warm_up.cancel()
     try:
         if stop_supervisor is not None:
             await stop_supervisor()

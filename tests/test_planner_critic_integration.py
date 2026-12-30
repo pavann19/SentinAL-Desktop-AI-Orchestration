@@ -105,11 +105,15 @@ def test_execute_goal_graph_successful_multi_step_with_data_chaining():
     assert graph.has_failures()
 
 
-def test_execute_goal_graph_bounded_replan_on_postcondition_mismatch():
+def test_execute_goal_graph_bounded_replan_on_postcondition_mismatch(monkeypatch):
     """
     When a step's postcondition check fails, the Critic must trigger a bounded replan.
     If the replanned step succeeds, the graph completes.
     """
+    from agentic_core.critic import critic
+
+    # Replaying is opt-in; this covers what happens when it is enabled.
+    monkeypatch.setattr(critic, "max_replans", 1)
     graph = GoalGraph("Launch and confirm")
     graph.add_node(GoalNode(
         step_id="step_1",

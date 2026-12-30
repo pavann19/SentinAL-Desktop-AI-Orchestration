@@ -36,6 +36,10 @@ def observation(verified):
 ])
 async def test_real_replanner_cannot_reuse_initial_authorization(monkeypatch, autonomous, initial, replacement):
     from agentic_core import confirmation, executor, planner, processor
+    from agentic_core.critic import critic
+
+    # Replaying is opt-in; this covers what happens when it is enabled.
+    monkeypatch.setattr(critic, "max_replans", 1)
 
     steps = [dict(initial, step_id="one"),
              {"intent": "ConversationalIntent", "target": "done", "step_id": "two", "depends_on": ["one"]}]
@@ -97,6 +101,9 @@ def test_direct_privileged_executor_and_gui_calls_fail_closed(monkeypatch):
 
 def test_retry_rechecks_changed_action(monkeypatch):
     from agentic_core import executor
+
+    # Replaying is opt-in; this covers what happens when it is enabled.
+    monkeypatch.setattr(executor, "MAX_REPLANS", 1)
     action = {"intent": "GeneralizedOSIntent", "actions": [{"type": "shell", "payload": "echo safe"}]}
     authority = ExecutionAuthority(autonomous=False, confirmed_actions=frozenset({action_fingerprint(action)}))
     decisions = []

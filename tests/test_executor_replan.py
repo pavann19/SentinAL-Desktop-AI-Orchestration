@@ -60,6 +60,8 @@ def test_classify_success_when_no_observations_at_all():
 
 def test_replan_triggers_once_on_mismatch_then_succeeds(monkeypatch):
     """First run: mismatch. Second run (replan): verified. Must stop at 2 attempts."""
+    # Replaying is opt-in (EXECUTOR_MAX_REPLANS); this covers the mechanism.
+    monkeypatch.setattr(executor, "MAX_REPLANS", 1)
     call_count = {"n": 0}
 
     def _fake_run_and_observe(steps, cancel_event):
@@ -82,6 +84,8 @@ def test_replan_triggers_once_on_mismatch_then_succeeds(monkeypatch):
 
 def test_replan_capped_at_max_replans_even_if_still_mismatched(monkeypatch):
     """Every attempt mismatches. Must stop at 1 + MAX_REPLANS total calls, not loop forever."""
+    # Replaying is opt-in (EXECUTOR_MAX_REPLANS); this covers the mechanism.
+    monkeypatch.setattr(executor, "MAX_REPLANS", 1)
     call_count = {"n": 0}
 
     def _fake_run_and_observe(steps, cancel_event):

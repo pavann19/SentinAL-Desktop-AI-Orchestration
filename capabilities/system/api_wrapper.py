@@ -356,7 +356,13 @@ async def process_command(prompt: str, *, autonomous: bool = False,
         with traced_step("pipeline.process_command", prompt_len=len(prompt)):
             # ── STAGE 1: INTENT EXTRACTION ──
             with traced_step("extract_intent", prompt_len=len(prompt)):
-                steps = extract_intent(prompt, autonomous=autonomous)
+                # Planning loads models and may call one; off the event loop, so the
+                # server keeps answering while it runs.
+                steps = await asyncio.to_thread(extract_intent, prompt, autonomous=autonomous)
+            if cancel_event is not None and cancel_event.is_set():
+                output["execution"] = "Cancelled"
+                output["response"] = "Mission interrupted by system."
+                return output
             steps = [resolve_action(step) for step in steps]
             for step in steps:
                 if isinstance(step, dict):
@@ -514,8 +520,8 @@ async def process_command(prompt: str, *, autonomous: bool = False,
                 output["execution"] = "Failed"
                 output["response"] = (
                     "I tried, but I couldn't confirm it actually worked — the "
-                    "expected result wasn't there when I checked. Please verify "
-                    "before relying on it."
+                    "expected result wasn't there when I checked. It may still have "
+                    "happened, so please check before asking me again."
                 )
                 output["unverified_claim"] = execution_result
             else:

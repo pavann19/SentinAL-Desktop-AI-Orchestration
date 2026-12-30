@@ -10,6 +10,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const http = require('http');
 const { resolveBackendPaths } = require('./backend-paths.cjs');
+const { waitForBackend } = require('./backend-ready.cjs');
 
 // ── Configuration ────────────────────────────────────────────────
 const IS_DEV = !app.isPackaged;
@@ -84,26 +85,31 @@ async function ensureServices(window) {
         }
 
         updateStatus("Starting SentinAL Backend...", 45);
-        backendProcess = spawn(pythonPath, [serverPath], {
-            detached: false,
-            windowsHide: true,
-            cwd: workingDir
-        });
+        // Retry reuses a backend that is still starting instead of adding a second one.
+        if (!backendProcess || backendProcess.exitCode !== null || backendProcess.spawnFailed) {
+            backendProcess = spawn(pythonPath, [serverPath], {
+                detached: false,
+                windowsHide: true,
+                cwd: workingDir,
+                // Nothing reads the output here, and an unread pipe stalls the backend once full.
+                stdio: 'ignore'
+            });
+            const started = backendProcess;
+            started.on('error', (err) => {
+                started.spawnFailed = true;
+                console.error("[SRE] Backend could not be started:", err.message);
+            });
+        }
 
         // 3. Health Check Loop
         updateStatus("Verifying Neural Link...", 60);
-        let ready = false;
-        let retries = 0;
-        const maxRetries = 30;
-
-        while (!ready && retries < maxRetries) {
-            ready = await checkHealth();
-            if (!ready) {
-                retries++;
-                updateStatus(`Waiting for Services (${retries}/${maxRetries})...`, 60 + (retries / maxRetries) * 30);
-                await delay(1000);
-            }
-        }
+        const ready = await waitForBackend({
+            checkHealth,
+            hasExited: () => backendProcess.exitCode !== null || Boolean(backendProcess.spawnFailed),
+            delay,
+            onWait: (attempt, attempts) =>
+                updateStatus(`Waiting for Services (${attempt}s)...`, 60 + (attempt / attempts) * 30),
+        });
 
         if (ready) {
             updateStatus("System Ready. Launching UI...", 100);

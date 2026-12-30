@@ -115,7 +115,7 @@ def handle_academic_research(target: str, prompt: str) -> str:
     """
     Extracts real text from a local PDF and summarizes it with the same LLM
     used elsewhere in the pipeline (cloud-first, local fallback — the same
-    BrainConfig.get_cloud_llm() or BrainConfig.get_local_llm() pattern
+    BrainConfig.get_routed_llm() privacy routing
     CodeActIntent uses). Saves the real summary to config.paths.DATA_DIR.
 
     Returns an honest ERROR (no invented findings) if the file can't be
@@ -152,7 +152,7 @@ def handle_academic_research(target: str, prompt: str) -> str:
 
     try:
         from config.settings import BrainConfig
-        llm = BrainConfig.get_cloud_llm(max_tokens=1024) or BrainConfig.get_local_llm(num_predict=1024)
+        llm = BrainConfig.get_routed_llm(f"{prompt}\n{truncated}", "Paper Summary", max_tokens=1024)
         if llm is None:
             return "ERROR: No LLM is configured (no Groq key, no local Ollama model) — can't summarize."
         response = llm.invoke(
