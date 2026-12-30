@@ -145,9 +145,18 @@ class DeviceSelector:
             name_lower = dev['name'].lower()
             if any(kw in name_lower for kw in self.BLACKLIST_KEYWORDS):
                 continue
-            candidates.append({'idx': idx, 'name': dev['name'],
+            candidates.append({'idx': idx, 'name': dev['name'], 'api': dev.get('hostapi'),
                                 'sr': int(dev['default_samplerate']),
                                 'ch': min(dev['max_input_channels'], 2)})
+
+        # WDM-KS entries talk to the driver directly, bypassing Windows audio. A Bluetooth
+        # headset can measure loud there and still not deliver speech, so use them only
+        # when nothing else exists.
+        try:
+            direct = {i for i, api in enumerate(sd.query_hostapis()) if 'WDM-KS' in api['name']}
+        except Exception:
+            direct = set()
+        candidates = [c for c in candidates if c['api'] not in direct] or candidates
 
         preferred = os.getenv("SENTINAL_INPUT_DEVICE", "").strip().casefold()
         try:
@@ -174,7 +183,9 @@ class DeviceSelector:
                 # device. Compare the whole preferred group, not its first
                 # barely-nonzero endpoint.
                 if len(scored) == len(preferred_matches):
-                    group = sorted(scored, key=lambda item: item['rms'], reverse=True)
+                    # The entry Windows itself uses wins over a louder duplicate.
+                    group = sorted(scored, key=lambda item: (
+                        item['rms'] <= 1.0, item['idx'] != default_idx, -item['rms']))
                     if group[0]['rms'] > 1.0:
                         return group
             elif rms > 1.0 and c['idx'] == default_idx:
