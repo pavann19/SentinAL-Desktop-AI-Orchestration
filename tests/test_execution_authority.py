@@ -273,3 +273,40 @@ async def test_streaming_real_pipeline_blocks_replan_escalation(monkeypatch):
     await main.execute_agent_task("review stream", object(), asyncio.Event())
     assert effects.call_count == 1
     assert any(call.args[1].get("type") == "error" for call in send.call_args_list)
+
+
+@pytest.mark.parametrize("on_path", [r"C:\tools\app.exe", None])
+def test_application_launch_never_goes_through_a_shell(monkeypatch, on_path):
+    from agentic_core import executor
+    from tests.dispatch_support import execute_confirmed_pipeline
+
+    launched, opened = [], []
+    monkeypatch.setattr(executor, "GUI_FOCUS_WAIT", 0)
+    monkeypatch.setattr(executor.shutil, "which", lambda name: on_path)
+    monkeypatch.setattr(executor.subprocess, "Popen", lambda args, **kwargs: launched.append((args, kwargs)))
+    monkeypatch.setattr(executor.os, "startfile", opened.append, raising=False)
+
+    result = execute_confirmed_pipeline([{"intent": "ApplicationLaunchIntent", "target": "sentinal-test-app"}])
+
+    assert not result.startswith("ERROR"), result
+    if on_path:
+        assert [args for args, _ in launched] == [[on_path]] and opened == []
+        assert launched[0][1]["shell"] is False
+    else:
+        assert opened == ["sentinal-test-app"] and launched == []
+
+
+def test_application_that_cannot_be_opened_is_reported(monkeypatch):
+    from agentic_core import executor
+    from tests.dispatch_support import execute_confirmed_pipeline
+
+    def missing(name):
+        raise FileNotFoundError(name)
+
+    monkeypatch.setattr(executor, "GUI_FOCUS_WAIT", 0)
+    monkeypatch.setattr(executor.shutil, "which", lambda name: None)
+    monkeypatch.setattr(executor.os, "startfile", missing, raising=False)
+
+    result = execute_confirmed_pipeline([{"intent": "ApplicationLaunchIntent", "target": "sentinal-test-app"}])
+
+    assert result.startswith("ERROR")

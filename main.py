@@ -381,7 +381,9 @@ async def require_api_token(authorization: str = Header(default="")) -> None:
 
 
 
-_WS_ORIGINS = {f"http://localhost:{_UI_PORT}", f"http://127.0.0.1:{_UI_PORT}"}
+# "file://" is the packaged desktop app, which loads the interface from disk.
+# The first-frame token below is required from every origin.
+_WS_ORIGINS = {f"http://localhost:{_UI_PORT}", f"http://127.0.0.1:{_UI_PORT}", "file://"}
 
 
 async def authenticate_websocket(websocket: WebSocket) -> bool:

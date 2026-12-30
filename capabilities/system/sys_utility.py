@@ -1,17 +1,36 @@
+import re
 import subprocess
+
+
+# A negated or reversed command is refused: matching it to its opposite would act
+# against the request.
+_REVERSALS = re.compile(r"\b(?:don'?t|do not|never|not|unmute|disable|turn off|switch off)\b")
+_MINE = r"(?:(?:the|my)\s+)?"
+_ACTION_PATTERNS = {
+    "recycle_bin": rf"\brecycle_bin\b|\b(?:empty|clear)\s+{_MINE}recycle bin\b",
+    "dark_mode": r"\bdark[_ ](?:mode|theme)\b",
+    "light_mode": r"\blight[_ ](?:mode|theme)\b",
+    "mute_mic": rf"\bmute_mic\b|\bmute\s+{_MINE}(?:mic|microphone)\b",
+    "brightness_down": (
+        rf"\bbrightness_down\b|\bbrightness down\b|\bdim\s+{_MINE}(?:screen|brightness)\b"
+        rf"|\b(?:lower|reduce|decrease|turn down)\s+{_MINE}(?:screen\s+)?brightness\b"
+        rf"|\bturn\s+{_MINE}brightness down\b"
+    ),
+}
+
+
+def _matching_actions(text: str) -> list[str]:
+    return [action for action, pattern in _ACTION_PATTERNS.items() if re.search(pattern, text)]
 
 
 def resolve_system_action(target: str, prompt: str = "") -> str:
     """Resolve supported utility commands without a model choosing a side effect."""
-    text = ((target or "").strip() or (prompt or "").strip()).lower()
-    aliases = {
-        "recycle_bin": ("recycle_bin", "empty recycle bin", "empty the recycle bin", "clear recycle bin"),
-        "dark_mode": ("dark_mode", "dark mode"),
-        "light_mode": ("light_mode", "light mode"),
-        "mute_mic": ("mute_mic", "mute microphone", "mute mic"),
-        "brightness_down": ("brightness_down", "lower brightness", "brightness down"),
-    }
-    matches = [action for action, phrases in aliases.items() if any(phrase in text for phrase in phrases)]
+    name = (target or "").strip().lower()
+    command = (prompt or "").strip().lower()
+    if _REVERSALS.search(name) or _REVERSALS.search(command):
+        return "unknown"
+    # The target may be a bare noun ("recycle bin"), leaving the verb in the prompt.
+    matches = _matching_actions(name) or _matching_actions(command)
     return matches[0] if len(matches) == 1 else "unknown"
 
 

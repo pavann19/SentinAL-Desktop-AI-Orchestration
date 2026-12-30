@@ -12,6 +12,7 @@
 import logging
 import os
 import re
+import shutil
 import subprocess
 import time
 import urllib.parse
@@ -231,14 +232,22 @@ def execute_pipeline(validated_steps: list, cancel_event=None) -> str:
                         authorize_action(step)
                         # Support Windows environment variables (e.g., %USERPROFILE%)
                         expanded_target = os.path.expandvars(target)
-                        if os.path.exists(expanded_target):
-                            os.startfile(expanded_target)
-                        else:
-                            subprocess.Popen(
-                                [expanded_target],
-                                shell=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                start_new_session=True
-                            )
+                        try:
+                            if os.path.exists(expanded_target):
+                                os.startfile(expanded_target)
+                            elif executable := shutil.which(expanded_target):
+                                subprocess.Popen(
+                                    [executable],
+                                    shell=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    start_new_session=True
+                                )
+                            else:
+                                # Registered names such as "chrome" are not on PATH. The Windows
+                                # shell API resolves them without a command interpreter.
+                                os.startfile(expanded_target)
+                        except OSError as exc:
+                            _logger.warning(f"Launch attempt {launch_attempt + 1} for '{target}' failed: {exc}")
+                            continue
                         # Wait for the window to appear before proceeding to next step
                         time.sleep(GUI_FOCUS_WAIT)
                         launched = True
@@ -745,7 +754,6 @@ def execute_pipeline(validated_steps: list, cancel_event=None) -> str:
                         return f"ERROR Step {index+1}: Sandbox Violation — Attempted to delete protected system path."
 
                     if os.path.exists(full_path):
-                        import shutil
                         if os.path.isdir(full_path):
                             shutil.rmtree(full_path)
                         else:

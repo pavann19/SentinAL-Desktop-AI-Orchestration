@@ -173,7 +173,7 @@ async def test_execute_pipeline_observed_is_actually_called_not_raw_execute_pipe
 
 
 @pytest.mark.asyncio
-async def test_step_with_preexisting_expected_state_is_not_overwritten():
+async def test_planner_expected_state_is_replaced_by_derived_predicate():
     with patch("agentic_core.executor.execute_pipeline_observed") as mock_observed:
         mock_observed.return_value = {
             "result": "ok", "snapshot_diff": {}, "step_observations": [],
@@ -188,7 +188,8 @@ async def test_step_with_preexisting_expected_state_is_not_overwritten():
             await process_command("open notepad")
 
     called_steps = mock_observed.call_args[0][0]
-    assert called_steps[0]["expected_state"] == {"process_name": "already_set.exe"}
+    assert called_steps[0]["expected_state"] == {"process_name": "notepad", "settle_timeout_ms": 5000.0}
+    assert called_steps[0]["planner_hint"] == {"process_name": "already_set.exe"}
 
 
 @pytest.mark.asyncio

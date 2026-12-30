@@ -199,60 +199,48 @@ class TestSysUtility:
         assert result.startswith("ERROR")
 
     @patch("capabilities.system.sys_utility.subprocess")
-    @patch("agentic_core.processor._get_routing_llm")
-    def test_prompt_is_used_when_target_is_empty(self, mock_get_llm, mock_subprocess):
-        captured = {}
+    def test_prompt_is_used_when_target_is_empty(self, mock_subprocess):
+        result = handle_sys_utility("", "turn on dark mode")
+        mock_subprocess.run.assert_called_once()
+        assert not result.startswith("ERROR")
 
-        def _capture_classification(msgs):
-            captured["prompt"] = msgs[0][1]
-            return MagicMock(content="dark_mode")
-
-        llm = MagicMock()
-        llm.invoke.side_effect = _capture_classification
-        mock_get_llm.return_value = llm
-
-        handle_sys_utility("", "turn on dark mode")
-        assert "turn on dark mode" in captured["prompt"]
-
-    @pytest.mark.parametrize("action", ["recycle_bin", "dark_mode", "light_mode"])
+    @pytest.mark.parametrize("command", ["empty the recycle bin", "dark mode", "light mode"])
     @patch("capabilities.system.sys_utility.subprocess")
-    @patch("agentic_core.processor._get_routing_llm")
-    def test_subprocess_backed_actions_invoke_powershell(self, mock_get_llm, mock_subprocess, action):
-        mock_get_llm.return_value = _llm_returning(action)
-        result = handle_sys_utility(action.replace("_", " "))
+    def test_subprocess_backed_actions_invoke_powershell(self, mock_subprocess, command):
+        result = handle_sys_utility(command)
         mock_subprocess.run.assert_called_once()
         args = mock_subprocess.run.call_args[0][0]
         assert args[0] == "powershell"
         assert not result.startswith("ERROR")
 
-    @pytest.mark.parametrize("action", ["recycle_bin", "dark_mode", "light_mode"])
+    @pytest.mark.parametrize("command", ["empty the recycle bin", "dark mode", "light mode"])
     @patch("capabilities.system.sys_utility.subprocess")
-    @patch("agentic_core.processor._get_routing_llm")
-    def test_subprocess_failure_is_reported_as_error(self, mock_get_llm, mock_subprocess, action):
-        mock_get_llm.return_value = _llm_returning(action)
+    def test_subprocess_failure_is_reported_as_error(self, mock_subprocess, command):
         mock_subprocess.run.side_effect = Exception("powershell not found")
-        result = handle_sys_utility(action.replace("_", " "))
+        result = handle_sys_utility(command)
         assert result.startswith("ERROR")
 
-    @pytest.mark.parametrize("action", ["mute_mic", "brightness_down"])
+    @pytest.mark.parametrize("command", ["mute mic", "mute my microphone", "turn the brightness down"])
     @patch("capabilities.system.sys_utility.subprocess")
-    @patch("agentic_core.processor._get_routing_llm")
-    def test_unimplemented_actions_report_error_without_touching_subprocess(self, mock_get_llm, mock_subprocess, action):
-        mock_get_llm.return_value = _llm_returning(action)
-        result = handle_sys_utility(action.replace("_", " "))
+    def test_unimplemented_actions_report_error_without_touching_subprocess(self, mock_subprocess, command):
+        result = handle_sys_utility(command)
         mock_subprocess.run.assert_not_called()
         assert result.startswith("ERROR")
         assert "Nothing was changed" in result
 
-    @patch("agentic_core.processor._get_routing_llm", side_effect=Exception("LLM down"))
-    def test_llm_failure_degrades_to_unknown_action_error(self, mock_get_llm):
-        result = handle_sys_utility("do a system thing")
+    @pytest.mark.parametrize("command", [
+        "do something exotic", "unmute mic", "turn off dark mode",
+        "don't empty the recycle bin", "open the recycle bin",
+    ])
+    @patch("capabilities.system.sys_utility.subprocess")
+    def test_unsupported_or_reversed_commands_change_nothing(self, mock_subprocess, command):
+        result = handle_sys_utility(command)
+        mock_subprocess.run.assert_not_called()
         assert result.startswith("ERROR")
         assert "unknown" in result.lower()
 
-    @patch("agentic_core.processor._get_routing_llm")
-    def test_unrecognized_classified_action_reports_honestly(self, mock_get_llm):
-        mock_get_llm.return_value = _llm_returning("reboot_bios")
-        result = handle_sys_utility("do something exotic")
-        assert result.startswith("ERROR")
-        assert "reboot_bios" in result
+    @patch("capabilities.system.sys_utility.subprocess")
+    def test_bare_noun_target_takes_the_verb_from_the_prompt(self, mock_subprocess):
+        result = handle_sys_utility("recycle bin", "empty the recycle bin")
+        mock_subprocess.run.assert_called_once()
+        assert not result.startswith("ERROR")

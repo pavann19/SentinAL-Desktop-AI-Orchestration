@@ -169,7 +169,11 @@ class AgentSocket {
           return;
         }
         if (payload.type === 'confirmation_required') {
-          useSystemStore.getState().requestConfirmation(payload.prompt, payload.confirm_token);
+          const store = useSystemStore.getState();
+          // Nothing runs until the user answers, so the interface is not busy.
+          store.setSystemState('idle');
+          store.clearTask();
+          store.requestConfirmation(payload.prompt, payload.confirm_token);
           return;
         }
         const adapted = adaptAgentMessage(payload);

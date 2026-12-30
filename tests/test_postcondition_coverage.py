@@ -26,6 +26,7 @@ import pytest
 from capabilities.system import postcondition_observer as pco
 from capabilities.system.api_wrapper import _derive_expected_state, _paths_for_step, _site_label
 from capabilities.system.postcondition_observer import observe_postcondition
+from tests.dispatch_support import approved
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -265,7 +266,8 @@ class TestDeriveExpectedState:
         monkeypatch.setattr(executor, "execute_pipeline", lambda steps, cancel_event=None: "claimed success")
         monkeypatch.setattr(executor, "MAX_REPLANS", 0)
 
-        observed = executor.execute_pipeline_observed([step])
+        with approved([step]):
+            observed = executor.execute_pipeline_observed([step])
 
         assert observed["failure_category"] == "postcondition_mismatch"
         assert observed["step_observations"][0]["observation"].tier_used == "filesystem"

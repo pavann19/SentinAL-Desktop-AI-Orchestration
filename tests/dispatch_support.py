@@ -19,3 +19,10 @@ def execute_confirmed_graph(graph, cancel_event=None, budget=None):
     authority = ExecutionAuthority(autonomous=False, confirmed_actions=frozenset(action_fingerprint(s) for s in steps))
     with execution_scope(authority):
         return execute_goal_graph_observed(graph, cancel_event, budget)
+
+
+def approved(steps):
+    """Scope in which a human has confirmed exactly these steps."""
+    return execution_scope(ExecutionAuthority(
+        autonomous=False, confirmed_actions=frozenset(action_fingerprint(s) for s in steps),
+    ))

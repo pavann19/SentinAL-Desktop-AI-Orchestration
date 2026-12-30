@@ -58,7 +58,7 @@ def test_wrapper_passes_through_error_strings_unchanged(monkeypatch):
     api_wrapper.py checks .startswith('ERROR') on whatever comes back —
     the wrapper must not alter or swallow that."""
     monkeypatch.setattr(executor, "execute_pipeline", lambda steps, cancel_event=None: "ERROR Step 1: something failed.")
-    result = executor.execute_pipeline_observed([{"intent": "FileDeletionIntent", "target": "x"}])
+    result = executor.execute_pipeline_observed([{"intent": "ConversationalIntent"}])
     assert result["result"] == "ERROR Step 1: something failed."
     assert result["result"].startswith("ERROR")
 
@@ -86,18 +86,14 @@ def test_wrapper_snapshot_diff_has_expected_shape(monkeypatch):
 
 def test_wrapper_no_expected_state_produces_empty_step_observations(monkeypatch):
     monkeypatch.setattr(executor, "execute_pipeline", lambda steps, cancel_event=None: "ok")
-    steps = [
-        {"intent": "ConversationalIntent"},
-        {"intent": "ApplicationLaunchIntent", "target": "notepad"},
-    ]
+    steps = [{"intent": "ConversationalIntent"}, {"intent": "ConversationalIntent"}]
     result = executor.execute_pipeline_observed(steps)
     assert result["step_observations"] == []
 
 
 def test_wrapper_calls_observe_postcondition_for_steps_with_expected_state(monkeypatch):
-    """This is the forward-compatible path: no current processor/validator
-    code sets 'expected_state' yet (that's Phase 2 work), but the wrapper
-    must already honor it correctly when it does exist."""
+    """The predicate comes from the action itself; a planner-supplied one is
+    never used to verify success."""
     monkeypatch.setattr(executor, "execute_pipeline", lambda steps, cancel_event=None: "ok")
 
     import capabilities.system.postcondition_observer as pco
@@ -114,7 +110,7 @@ def test_wrapper_calls_observe_postcondition_for_steps_with_expected_state(monke
     ]
     result = executor.execute_pipeline_observed(steps)
 
-    assert calls == [{"process_name": "notepad.exe"}]
+    assert calls == [{"process_name": "notepad", "settle_timeout_ms": 5000.0}]
     assert len(result["step_observations"]) == 1
     assert result["step_observations"][0]["step_index"] == 1
     assert result["step_observations"][0]["observation"].verified is True
@@ -130,9 +126,9 @@ def test_wrapper_handles_multiple_steps_with_expected_state(monkeypatch):
     )
 
     steps = [
-        {"intent": "A", "expected_state": {"window_title": "X"}},
-        {"intent": "B"},
-        {"intent": "C", "expected_state": {"window_title": "Y"}},
+        {"intent": "ApplicationLaunchIntent", "target": "notepad"},
+        {"intent": "ConversationalIntent"},
+        {"intent": "ApplicationLaunchIntent", "target": "calc"},
     ]
     result = executor.execute_pipeline_observed(steps)
     indices = [o["step_index"] for o in result["step_observations"]]

@@ -42,7 +42,8 @@ def test_foreign_browser_origins_rejected_even_with_token(client, path, origin):
     assert error.value.code == 1008
 
 
-@pytest.mark.parametrize("origin", [None, "http://localhost:5173", "http://127.0.0.1:5173"])
+# "file://" is what the packaged desktop app sends.
+@pytest.mark.parametrize("origin", [None, "http://localhost:5173", "http://127.0.0.1:5173", "file://"])
 def test_valid_client_can_authenticate_and_submit(client, origin):
     import main
     headers = {"origin": origin} if origin else {}
