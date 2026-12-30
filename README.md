@@ -13,7 +13,10 @@ plans, durable tasks, per-step records, output checks and recovery after a crash
 the [companion guide](docs/COMPANION.md) and the
 [execution contract and fault demo](docs/EXECUTION_RUNTIME.md). It is a local
 candidate: long-duration runs, live model quality and physical voice checks are pending.
-The console described below is still available by opening the interface with `?legacy=1`.
+Listed and common apps open at once; checks and hosted-model requests wait for approval.
+
+The console described below runs on `main.py`. To use it, close the desktop app, start
+`main.py`, run `npm run dev` in `sentinal-ui` and open the page with `?legacy=1`.
 
 ## Architecture
 
