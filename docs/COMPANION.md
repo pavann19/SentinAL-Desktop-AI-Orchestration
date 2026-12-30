@@ -9,11 +9,11 @@ results in the repository do not measure it.
 
 ## Start and use
 
-The new default interface is the companion command center. The earlier research HUD remains accessible with `?legacy=1` when running the original `main.py` backend. Its historical benchmarks do not describe this candidate.
+The desktop app opens the voice console by default; set `SENTINAL_APP=companion` to open the companion instead. Its historical benchmarks do not describe this candidate.
 
 ### Desktop candidate
 
-Build the lightweight backend using the isolated packaging environment and `scripts/build_companion.py`, then run `npm run electron:build` in `sentinal-ui`. The NSIS installer and unpacked application are written to `sentinal-ui/release-companion/`. No credentials, project data, model weights or Python installation are included from the development machine. The application bundles its own lightweight backend.
+Build the lightweight backend using the isolated packaging environment and `scripts/build_companion.py`, then run `npm run electron:build:companion` in `sentinal-ui`. The NSIS installer and unpacked application are written to `sentinal-ui/release-companion/`. No credentials, project data, model weights or Python installation are included from the development machine. The application bundles its own lightweight backend.
 
 The bundled backend also serves the interface to a browser: launch `resources/companion-backend/sentinal-companion.exe` from the installed or unpacked application, open `http://127.0.0.1:8000/`, and use `.companion_token` from `%APPDATA%/SentinAL/companion/` (or the selected `SENTINAL_DATA_DIR`). It does not require an external Python installation.
 

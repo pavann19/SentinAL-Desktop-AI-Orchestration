@@ -6,17 +6,20 @@ SentinAL is a supervised Windows desktop voice and text agent. It separates mode
 
 **Status: B.Tech final-year project and research prototype.** The published results below describe identified evaluations, not unattended reliability or production deployment.
 
+## Desktop app
+
+The desktop app starts `main.py` and opens the console. It listens from launch: say
+"Jarvis", then your command.
+
 ## Companion app
 
-The desktop app opens a companion interface backed by `companion_server.py`: reviewed
+Set `SENTINAL_APP=companion` before starting the desktop app to open a companion interface
+backed by `companion_server.py` instead. It never listens on its own. It has reviewed
 plans, durable tasks, per-step records, output checks and recovery after a crash. See
 the [companion guide](docs/COMPANION.md) and the
 [execution contract and fault demo](docs/EXECUTION_RUNTIME.md). It is a local
 candidate: long-duration runs, live model quality and physical voice checks are pending.
 Listed and common apps open at once; checks and hosted-model requests wait for approval.
-
-The console described below runs on `main.py`. To use it, close the desktop app, start
-`main.py`, run `npm run dev` in `sentinal-ui` and open the page with `?legacy=1`.
 
 ## Architecture
 

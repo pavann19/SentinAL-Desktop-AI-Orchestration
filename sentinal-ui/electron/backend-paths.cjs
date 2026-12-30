@@ -6,4 +6,12 @@ function resolveBackendPaths({ isPackaged, resourcesPath, sourceRoot }) {
   return { devRoot: root, prodRoot: root };
 }
 
-module.exports = { resolveBackendPaths };
+// The desktop app listens on launch: the console's backend (main.py) waits for the wake
+// word. The companion never listens on its own, so it opens only when asked for, or
+// when the installer carries no main.py.
+function chooseApp({ requested, isPackaged, hasConsole }) {
+  if (requested === 'companion') return 'companion';
+  return isPackaged && !hasConsole ? 'companion' : 'console';
+}
+
+module.exports = { resolveBackendPaths, chooseApp };

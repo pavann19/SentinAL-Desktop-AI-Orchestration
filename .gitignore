@@ -45,3 +45,6 @@ docs/reports/
 *.egg-info/
 coverage.xml
 test-results/
+
+# Task store main.py creates when run from the source folder
+/companion/

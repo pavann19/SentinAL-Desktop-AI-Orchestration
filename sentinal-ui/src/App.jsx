@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import CompanionCenter from './pages/CompanionCenter';
 import { configureToken } from './services/wsService';
 import useSystemStore from './store/useSystemStore';
@@ -33,7 +33,23 @@ function LegacyConsole() {
   </main>;
 }
 
+/** The desktop app hands over its backend's token, so its console connects by itself. */
+function DesktopApp() {
+  const [name, setName] = useState('');
+  useEffect(() => {
+    window.electronAPI.getCompanionConnection().then(({ app, token }) => {
+      if (app === 'console') {
+        configureToken(token);
+        useSystemStore.setState({ wsStatus: { telemetry: 'connecting', agent: 'connecting' } });
+      }
+      setName(app);
+    });
+  }, []);
+  if (name === 'console') return <Suspense fallback={null}><MainUI /></Suspense>;
+  return name ? <CompanionCenter /> : null;
+}
+
 export default function App() {
   if (new URLSearchParams(location.search).get('legacy') === '1') return <LegacyConsole />;
-  return <CompanionCenter />;
+  return window.electronAPI?.getCompanionConnection ? <DesktopApp /> : <CompanionCenter />;
 }

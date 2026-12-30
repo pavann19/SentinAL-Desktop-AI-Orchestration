@@ -10,7 +10,7 @@ const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
 const http = require('http');
-const { resolveBackendPaths } = require('./backend-paths.cjs');
+const { resolveBackendPaths, chooseApp } = require('./backend-paths.cjs');
 const { waitForBackend } = require('./backend-ready.cjs');
 
 // ── Configuration ────────────────────────────────────────────────
@@ -23,7 +23,9 @@ const isTrustedRenderer = url => url === require('url').pathToFileURL(PROD_INDEX
 
 let mainWindow = null;
 let backendProcess = null;
-const companionToken = require('crypto').randomBytes(32).toString('hex');
+let appName = 'console';
+// Made for this run and handed to the backend and this app's page, so nobody types it.
+const backendToken = require('crypto').randomBytes(32).toString('hex');
 let booting = false;
 
 /**
@@ -46,21 +48,36 @@ async function ensureServices(window) {
         window.webContents.executeJavaScript(`window.postMessage(${JSON.stringify({type:'status',message,progress})}, '*')`).catch(() => {});
     };
     try {
-        updateStatus('Starting your local companion...', 25);
         const root = resolveBackendPath().devRoot;
-        const executable = path.join(process.resourcesPath, 'companion-backend', 'sentinal-companion.exe');
-        const python = process.env.SENTINAL_COMPANION_PYTHON || path.join(root, 'venv', 'Scripts', 'python.exe');
-        const program = app.isPackaged ? executable : python;
-        const args = app.isPackaged ? [] : [path.join(root, 'companion_server.py')];
-        if (!fs.existsSync(program)) throw new Error('Companion runtime is missing. Rebuild the application or configure the development Python runtime.');
+        appName = chooseApp({ requested: process.env.SENTINAL_APP, isPackaged: app.isPackaged,
+            hasConsole: fs.existsSync(path.join(root, 'main.py')) });
+        const companion = appName === 'companion';
+        updateStatus(companion ? 'Starting your local companion...' : 'Starting SentinAL...', 25);
+        const venv = path.join(root, 'venv', 'Scripts', 'python.exe');
+        let program;
+        let args;
+        if (companion) {
+            program = app.isPackaged ? path.join(process.resourcesPath, 'companion-backend', 'sentinal-companion.exe')
+                : process.env.SENTINAL_COMPANION_PYTHON || venv;
+            args = app.isPackaged ? [] : [path.join(root, 'companion_server.py')];
+        } else {
+            program = process.env.SENTINAL_PYTHON || (fs.existsSync(venv) ? venv : 'python');
+            args = [path.join(root, 'main.py')];
+            // A local model server, for those who use one; without Ollama this does nothing.
+            spawn('ollama', ['serve'], { stdio: 'ignore', windowsHide: true }).on('error', () => {});
+        }
+        if (path.isAbsolute(program) && !fs.existsSync(program)) {
+            throw new Error('The Python runtime is missing. Rebuild the application or configure it.');
+        }
         if (backendProcess && backendProcess.exitCode === null) backendProcess.kill();
         backendProcess = spawn(program, args, {
             cwd: root, windowsHide: true, shell: false,
             // Nothing reads the output here, and an unread pipe stalls the backend once full.
             stdio: 'ignore',
-            env: { ...process.env, SENTINAL_API_TOKEN: companionToken,
-                SENTINAL_DATA_DIR: process.env.SENTINAL_DATA_DIR || path.join(app.getPath('userData'), 'companion'),
-                SENTINAL_PORT: process.env.SENTINAL_PORT || '8000', PYTHONUTF8: '1' }
+            env: { ...process.env, SENTINAL_API_TOKEN: backendToken, PYTHONUTF8: '1',
+                ...(companion && {
+                    SENTINAL_DATA_DIR: process.env.SENTINAL_DATA_DIR || path.join(app.getPath('userData'), 'companion'),
+                    SENTINAL_PORT: process.env.SENTINAL_PORT || '8000' }) }
         });
         const started = backendProcess;
         let startupError = null;
@@ -70,13 +87,13 @@ async function ensureServices(window) {
             hasExited: () => started.exitCode !== null || startupError !== null,
             delay,
             onWait: (attempt, attempts) =>
-                updateStatus(`Connecting to your companion (${attempt}s)...`, 30 + (attempt / attempts) * 60),
+                updateStatus(`Starting (${attempt}s)...`, 30 + (attempt / attempts) * 60),
         });
         if (startupError) throw startupError;
         if (!ready) throw new Error(started.exitCode !== null
-            ? 'Companion could not start. Another service may be using its port.'
-            : 'Companion startup timed out. You can retry safely.');
-        updateStatus('Ready. Your microphone is off.', 100);
+            ? 'SentinAL could not start. Another service may be using its port.'
+            : 'Startup timed out. You can retry safely.');
+        updateStatus(companion ? 'Ready. Your microphone is off.' : 'Ready. Say “Jarvis”.', 100);
         if (IS_DEV) await window.loadURL(DEV_URL);
         else await window.loadFile(PROD_INDEX);
     } catch (error) {
@@ -87,8 +104,10 @@ async function ensureServices(window) {
 function checkHealth() {
     return new Promise(resolve => {
         const port = process.env.SENTINAL_PORT || '8000';
-        const req = http.get(`http://127.0.0.1:${port}/api/companion/status`,
-            { headers: { Authorization: `Bearer ${companionToken}` } }, res => {
+        // An authenticated route, so another program on the port cannot pass for ours.
+        const route = appName === 'companion' ? '/api/companion/status' : '/api/tasks';
+        const req = http.get(`http://127.0.0.1:${port}${route}`,
+            { headers: { Authorization: `Bearer ${backendToken}` } }, res => {
                 res.resume(); resolve(res.statusCode === 200);
             });
         req.on('error', () => resolve(false));
@@ -216,5 +235,5 @@ ipcMain.handle('dialog:choose-folder', async event => {
 ipcMain.handle('companion:connection', event => {
     const url = event.senderFrame?.url || '';
     if (event.sender !== mainWindow?.webContents || !isTrustedRenderer(url)) throw new Error('Untrusted renderer');
-    return { token: companionToken, base: `http://127.0.0.1:${process.env.SENTINAL_PORT || '8000'}` };
+    return { app: appName, token: backendToken, base: `http://127.0.0.1:${process.env.SENTINAL_PORT || '8000'}` };
 });
