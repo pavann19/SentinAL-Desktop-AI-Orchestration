@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 from agentic_core.confirmation import authority_version
 from agentic_core.instance_lock import InstanceLock, WorkerBusy
 
+from .common_apps import common_app
 from .models import Models
 from .observations import observe_outputs, validate_postconditions
 from .processes import OwnedProcess
@@ -85,6 +86,12 @@ def suggest_documents(root, limit=20, budget=16_000_000):
         chosen.append(name)
         total += size
     return chosen
+
+
+def child_environment():
+    """What a program we start may inherit: never the companion's token or any key."""
+    return {k: v for k, v in os.environ.items()
+            if not any(s in k.upper() for s in ('TOKEN', 'SECRET', 'PASSWORD', 'API_KEY'))}
 
 
 def validate_workspace(value):
@@ -345,13 +352,17 @@ class Runtime:
             query = re.sub(r'^open\s+', '', request).strip(' .!?')
             # Nothing reviews this before it opens, so a match needs the whole name or
             # at least three characters of it.
-            targets = []
-            for target in config['targets']:
-                name = (Path(target['path']).stem if target['kind'] != 'url' else urlparse(target['url']).netloc).lower()
-                if query and (query == name or (len(query) >= 3 and query in name)):
-                    targets.append(target)
+            names = [((Path(t['path']).stem if t['kind'] != 'url' else urlparse(t['url']).netloc).lower(), t)
+                     for t in config['targets']]
+            # A listed target named exactly wins, then a common app, then part of a listed name.
+            targets = [target for name, target in names if query and query == name]
+            if not targets and (common := common_app(query)):
+                targets = [common]
+            if not targets and len(query) >= 3:
+                targets = [target for name, target in names if query in name]
             if not targets:
-                raise PermissionError('No selected application, file or page matches. Add it in workspace settings first.')
+                raise PermissionError('No listed application, file or page matches, and it is not a common app '
+                                      'installed here. Add it in workspace settings first.')
             actions = [{'tool': 'open', 'targets': targets}]
         else:
             # Open-ended conversation/reasoning has no tool-authority channel.
@@ -606,7 +617,7 @@ class Runtime:
     def run_check(self, job, config, check):
         # The user selected project code executes with their account, not an OS sandbox.
         # Only launch this approved child; cancellation never targets unrelated processes.
-        env = {k: v for k, v in os.environ.items() if not any(s in k.upper() for s in ('TOKEN', 'SECRET', 'PASSWORD', 'API_KEY'))}
+        env = child_environment()
         env.update(SENTINAL_OFFLINE='1', SENTINAL_DATA_DIR=str(self.store.root / 'check-data'), PYTHONUTF8='1')
         output = bytearray()
         overflow = threading.Event()
@@ -671,7 +682,7 @@ class Runtime:
     @staticmethod
     def open_target(config, target):
         if target['kind'] == 'app':
-            process = subprocess.Popen([target['path']], shell=False)
+            process = subprocess.Popen([target['path']], shell=False, env=child_environment())
             time.sleep(.3)
             verified = process.poll() is None
             return {'verified': verified, 'summary': f"{Path(target['path']).name}: " +

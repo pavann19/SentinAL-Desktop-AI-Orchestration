@@ -87,3 +87,44 @@ def test_a_folder_alone_makes_a_workspace(tmp_path):
     assert response.status_code == 200, response.text
     assert response.json()['documents'] == ['README.md']
     assert 'select_documents' not in response.json()
+
+
+@pytest.fixture
+def installed(monkeypatch):
+    from agentic_core.companion import common_apps
+    present = {'chrome.exe': r'C:\apps\chrome.exe', 'code.exe': r'C:\apps\Code.exe'}
+    monkeypatch.setattr(common_apps, 'find', present.get)
+
+
+@pytest.mark.parametrize('command, path', [('open chrome', r'C:\apps\chrome.exe'),
+                                           ('please open the Google Chrome app.', r'C:\apps\chrome.exe'),
+                                           ('open vs code', r'C:\apps\Code.exe')])
+def test_common_apps_open_by_name_without_being_listed(workspace, installed, command, path):
+    runtime, opened = workspace
+    assert runtime.prepare('w', 'session-a', 'k1', command)['state'] == 'queued'
+    assert runtime.run_once()
+    assert opened == [path]
+
+
+@pytest.mark.parametrize('command', ['open spotify', 'open cmd', 'open powershell', 'open some-tool'])
+def test_missing_apps_shells_and_unknown_names_do_not_open(workspace, installed, command):
+    runtime, opened = workspace
+    with pytest.raises(PermissionError):
+        runtime.prepare('w', 'session-a', 'k1', command)
+    assert opened == []
+
+
+def test_started_apps_do_not_inherit_the_companion_token(monkeypatch):
+    from agentic_core.companion import runtime as module
+    monkeypatch.setenv('SENTINAL_API_TOKEN', 'synthetic-token')
+    monkeypatch.setenv('COMPANION_GROQ_API_KEY', 'synthetic-key')
+    started = {}
+
+    def popen(argv, **options):
+        started.update(options, argv=argv)
+        return type('Process', (), {'poll': lambda self: None, 'pid': 1})()
+
+    monkeypatch.setattr(module.subprocess, 'Popen', popen)
+    Runtime.open_target({}, {'kind': 'app', 'path': r'C:\apps\chrome.exe'})
+    assert started['argv'] == [r'C:\apps\chrome.exe'] and started['shell'] is False
+    assert not {'SENTINAL_API_TOKEN', 'COMPANION_GROQ_API_KEY'} & set(started['env'])
