@@ -185,22 +185,10 @@ class TestSysUtilityFailsHonestly:
         handler must fall back to the prompt like every comparable handler."""
         from capabilities.system import sys_utility
 
-        captured = {}
-
-        class _FakeLLM:
-            def invoke(self, msgs):
-                captured["prompt"] = str(msgs)
-                class _R:
-                    content = "light_mode"
-                return _R()
-
-        with patch.object(sys_utility, "_get_routing_llm", create=True, return_value=_FakeLLM()), \
-             patch("agentic_core.processor._get_routing_llm", return_value=_FakeLLM()), \
-             patch("subprocess.run") as run:
-            run.return_value = None
+        with patch("subprocess.run") as run:
             result = sys_utility.handle_sys_utility("", "switch to light mode")
 
-        assert "light mode" in captured.get("prompt", "").lower()
+        assert "AppsUseLightTheme -Value 1" in run.call_args[0][0][-1]
         assert not result.startswith("ERROR"), result
 
 

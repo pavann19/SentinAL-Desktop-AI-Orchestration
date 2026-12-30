@@ -161,7 +161,7 @@ def test_observe_postcondition_raising_does_not_lose_execute_pipeline_result(mon
         raise RuntimeError("simulated violation of the never-raises contract")
     monkeypatch.setattr(pco, "observe_postcondition", _raise)
 
-    steps = [{"intent": "ApplicationLaunchIntent", "expected_state": {"process_name": "notepad.exe"}}]
+    steps = [{"intent": "ApplicationLaunchIntent", "target": "notepad"}]
     result = executor.execute_pipeline_observed(steps)
 
     # Must not raise. Must still carry the real execute_pipeline result through.

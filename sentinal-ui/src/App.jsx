@@ -1,5 +1,27 @@
+import { useState } from 'react';
 import MainUI from './pages/MainUI';
+import { configureToken } from './services/wsService';
+import useSystemStore from './store/useSystemStore';
 
 export default function App() {
-  return <MainUI />;
+  const [token, setToken] = useState('');
+  const [connected, setConnected] = useState(false);
+  const rejected = useSystemStore((s) => Object.values(s.wsStatus).includes('unauthorized'));
+  if (connected && !rejected) return <MainUI />;
+  return <main style={{ padding: '3rem', color: '#fff', background: '#111', minHeight: '100vh' }}>
+    <h1>Connect to SentinAL</h1>
+    <p>Enter the local backend token from .sentinal_token. It stays in memory for this page.</p>
+    {rejected && <p role="alert">The backend rejected that token. Check it and try again.</p>}
+    <form onSubmit={(event) => {
+      event.preventDefault();
+      configureToken(token.trim());
+      setToken('');
+      useSystemStore.setState({ wsStatus: { telemetry: 'connecting', agent: 'connecting' } });
+      setConnected(true);
+    }}>
+      <label>API token <input type="password" value={token} autoComplete="off"
+        onChange={(event) => setToken(event.target.value)} required /></label>
+      <button type="submit">Connect</button>
+    </form>
+  </main>;
 }

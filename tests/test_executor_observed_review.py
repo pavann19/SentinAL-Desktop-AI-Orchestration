@@ -25,7 +25,7 @@ def test_observed_wrapper_preserves_edge_case_result_strings(monkeypatch, raw_re
         lambda steps, cancel_event=None: raw_result,
     )
 
-    observed = executor.execute_pipeline_observed([{"intent": "ReviewIntent"}])
+    observed = executor.execute_pipeline_observed([{"intent": "ConversationalIntent"}])
 
     assert observed["result"] == raw_result
 
@@ -45,7 +45,7 @@ def test_observed_wrapper_passes_nonstandard_cancel_event_through(monkeypatch):
     monkeypatch.setattr(executor, "execute_pipeline", fake_execute_pipeline)
 
     observed = executor.execute_pipeline_observed(
-        [{"intent": "ReviewIntent"}],
+        [{"intent": "ConversationalIntent"}],
         cancel_event=token,
     )
 
@@ -54,13 +54,15 @@ def test_observed_wrapper_passes_nonstandard_cancel_event_through(monkeypatch):
 
 
 @pytest.mark.parametrize("step", ["not-a-dict", 123, None, ["list-step"]])
-def test_observed_wrapper_ignores_non_dict_steps(monkeypatch, step):
-    monkeypatch.setattr(executor, "execute_pipeline", lambda steps, cancel_event=None: "ok")
+def test_observed_wrapper_rejects_non_dict_steps_without_dispatch(monkeypatch, step):
+    dispatched = []
+    monkeypatch.setattr(executor, "execute_pipeline", lambda steps, cancel_event=None: dispatched.append(steps))
 
     observed = executor.execute_pipeline_observed([step])
 
-    assert observed["result"] == "ok"
+    assert observed["result"].startswith("ERROR authorization")
     assert observed["step_observations"] == []
+    assert dispatched == []
 
 
 @pytest.mark.parametrize(
@@ -74,7 +76,7 @@ def test_observed_wrapper_does_not_crash_on_malformed_expected_state(
     monkeypatch.setattr(executor, "execute_pipeline", lambda steps, cancel_event=None: "ok")
 
     observed = executor.execute_pipeline_observed(
-        [{"intent": "ReviewIntent", "expected_state": expected_state}]
+        [{"intent": "ConversationalIntent", "expected_state": expected_state}]
     )
 
     assert observed["result"] == "ok"
@@ -113,7 +115,7 @@ def test_observed_wrapper_preserves_result_if_observer_raises(monkeypatch):
     monkeypatch.setattr(pco, "observe_postcondition", broken_observer)
 
     observed = executor.execute_pipeline_observed(
-        [{"intent": "ReviewIntent", "expected_state": {"process_name": "sentinel"}}]
+        [{"intent": "ApplicationLaunchIntent", "target": "notepad"}]
     )
 
     assert observed["result"] == "done"
@@ -135,7 +137,7 @@ def test_observed_wrapper_preserves_result_if_snapshot_diff_raises(monkeypatch):
 
     monkeypatch.setattr(pco, "diff_snapshots", broken_diff)
 
-    observed = executor.execute_pipeline_observed([{"intent": "ReviewIntent"}])
+    observed = executor.execute_pipeline_observed([{"intent": "ConversationalIntent"}])
 
     assert observed["result"] == "done"
     assert observed["snapshot_diff"]["error"] == "diff regression"
@@ -153,7 +155,7 @@ def test_observed_wrapper_does_not_waste_replan_on_malformed_expected_state(monk
     monkeypatch.setattr(executor, "execute_pipeline", lambda steps, cancel_event=None: "ok")
 
     observed = executor.execute_pipeline_observed(
-        [{"intent": "ReviewIntent", "expected_state": expected_state}]
+        [{"intent": "ConversationalIntent", "expected_state": expected_state}]
     )
 
     assert observed["replanned"] is False

@@ -32,7 +32,8 @@ export default function Diagnostics() {
   const agentStatus = wsStatus.agent;
 
   const isLive = telemetryStatus === 'connected' && agentStatus === 'connected';
-  const isConnecting = telemetryStatus === 'connecting' || agentStatus === 'connecting';
+  const pending = ['connecting', 'authenticating'];
+  const isConnecting = pending.includes(telemetryStatus) || pending.includes(agentStatus);
 
   const uplinkLabel = isLive ? 'LIVE' : isConnecting ? 'CONNECTING...' : 'OFFLINE';
   const uplinkClass = isLive ? 'conn-live' : isConnecting ? 'conn-connecting' : 'conn-offline';
