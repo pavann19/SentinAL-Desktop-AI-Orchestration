@@ -5,7 +5,7 @@
 //  Prod mode: loads the built dist/ folder
 // ═══════════════════════════════════════════════════════════════
 
-const { app, BrowserWindow, ipcMain, session } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
@@ -203,6 +203,13 @@ ipcMain.handle('system:boot-retry', () => {
     if (mainWindow) {
         ensureServices(mainWindow);
     }
+});
+
+ipcMain.handle('dialog:choose-folder', async event => {
+    const url = event.senderFrame?.url || '';
+    if (event.sender !== mainWindow?.webContents || !isTrustedRenderer(url)) throw new Error('Untrusted renderer');
+    const picked = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory'] });
+    return picked.canceled ? null : picked.filePaths[0];
 });
 
 // Credentials remain in renderer memory and are available only to this app's page.

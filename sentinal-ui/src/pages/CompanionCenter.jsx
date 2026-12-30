@@ -19,6 +19,7 @@ export default function CompanionCenter() {
   const [inbox, setInbox] = useState([]);
   const [view, setView] = useState('missions');
   const [draft, setDraft] = useState(empty);
+  const [editing, setEditing] = useState(false);
   const [scripts, setScripts] = useState('');
   const [outputs, setOutputs] = useState('');
   const [python, setPython] = useState('');
@@ -141,6 +142,7 @@ export default function CompanionCenter() {
 
   function edit(config = empty) {
     setDraft(structuredClone(config));
+    setEditing(Boolean(config.id));
     setPython(config.checks[0]?.argv[0] || '');
     setScripts(config.checks.map(c => c.argv.slice(1).join(' ')).join('\n'));
     setOutputs(config.checks.map(c => c.postconditions?.[0]?.path || '').join('\n'));
@@ -153,7 +155,16 @@ export default function CompanionCenter() {
   async function saveWorkspace(e) {
     e.preventDefault(); setError('');
     try {
-      const config = { ...draft, targets: [...lines(apps).map(path => ({ kind: 'app', path })),
+      // Only the folder is needed; the name, ID and documents follow from it.
+      const root = draft.root.trim();
+      const name = draft.name.trim() || root.replace(/[\\/]+$/, '').split(/[\\/]/).pop().replace(/:$/, '') || 'Workspace';
+      let id = draft.id.trim();
+      if (!id) {
+        const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'workspace';
+        id = slug;
+        for (let n = 2; workspaces.some(w => w.id === id); n += 1) id = `${slug}-${n}`;  // Never overwrite one.
+      }
+      const config = { ...draft, id, name, root, select_documents: !editing, targets: [...lines(apps).map(path => ({ kind: 'app', path })),
         ...lines(files).map(path => ({ kind: 'file', path })), ...lines(urls).map(url => ({ kind: 'url', url }))],
         checks: lines(scripts).map((script, i) => {
           const expected = outputs.split('\n')[i]?.trim();
@@ -166,6 +177,11 @@ export default function CompanionCenter() {
       setWorkspaces(await request('/workspaces')); setWorkspace(saved.id);
       localStorage.setItem('sentinal-workspace', saved.id); setView('missions');
     } catch (e2) { setError(e2.message); }
+  }
+
+  async function chooseFolder() {
+    const picked = await window.electronAPI.chooseFolder();
+    if (picked) setDraft(current => ({ ...current, root: picked }));
   }
 
   async function microphone() {
@@ -246,20 +262,23 @@ export default function CompanionCenter() {
 
         <section className="mission-stage">
           <div className="intelligence-core" aria-label={`Companion ${state}`}><div className="orbital orbit-one" /><div className="orbital orbit-two" /><div className="core-glow"><span>◈</span></div><span className="core-caption">{state.toUpperCase()}</span></div>
-          <div className="stage-heading"><span className="eyebrow">{currentConfig?.name || 'WELCOME'}</span><h2>{view === 'missions' ? 'What shall we work on?' : view === 'inbox' ? 'Prepared for your next move.' : view === 'memory' ? 'Continuity you can inspect.' : 'Build your workspace.'}</h2></div>
+          <div className="stage-heading"><span className="eyebrow">{currentConfig?.name || 'WELCOME'}</span><h2>{view === 'missions' ? 'What shall we work on?' : view === 'inbox' ? 'Prepared for your next move.' : view === 'memory' ? 'Continuity you can inspect.' : editing ? 'Workspace settings.' : 'Choose a folder.'}</h2></div>
 
           {view === 'setup' ? <form className="workspace-form" onSubmit={saveWorkspace}>
-            <div className="field-pair"><label>Name<input required value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value, id: draft.id || e.target.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') })} /></label><label>Workspace ID<input required pattern="[a-zA-Z0-9_-]{1,64}" value={draft.id} onChange={e => setDraft({ ...draft, id: e.target.value })} /></label></div>
-            <label>Workspace folder<input aria-label="Workspace folder" placeholder="D:\Projects\MyProject" required value={draft.root} onChange={e => setDraft({ ...draft, root: e.target.value })} /></label>
-            <label>Selected documents <small>One relative path per line. Only these documents are read.</small><textarea aria-label="Selected documents" placeholder={'notes.md\npapers/paper.pdf'} value={draft.documents.join('\n')} onChange={e => setDraft({ ...draft, documents: lines(e.target.value) })} /></label>
-            <details><summary>Applications, files and pages to open</summary><label>Application executable paths<textarea value={apps} onChange={e => setApps(e.target.value)} /></label><label>Files within this workspace<textarea value={files} onChange={e => setFiles(e.target.value)} /></label><label>HTTPS pages<textarea value={urls} onChange={e => setUrls(e.target.value)} /></label></details>
-            <details><summary>Approved project checks</summary><p>Selected project code runs with your user account. Choose code you trust. Every run requires approval.</p><label>Python executable<input value={python} onChange={e => setPython(e.target.value)} placeholder="Absolute path to python.exe" /></label><label>Check scripts or supported modules<small>One per line, e.g. checks.py or -m pytest tests/</small><textarea value={scripts} onChange={e => setScripts(e.target.value)} /></label><label>Expected output files · optional<small>One relative path per check line. A successful exit with a missing file is a failed task. A blank line skips the file check.</small><textarea aria-label="Expected output files" placeholder={'reports/result.txt'} value={outputs} onChange={e => setOutputs(e.target.value)} /></label></details>
-            <div className="field-pair"><label>AI mode<select value={draft.ai.mode} onChange={e => setDraft({ ...draft, ai: { ...draft.ai, mode: e.target.value } })}><option value="hybrid">Hybrid</option><option value="offline">Offline</option><option value="cloud">Cloud-led</option></select></label><label>Installed local model<input value={draft.ai.local_model || ''} onChange={e => setDraft({ ...draft, ai: { ...draft.ai, local_model: e.target.value } })} placeholder="Model name from your local installation" /></label></div>
-            <details><summary>Optional cloud reasoning and spending</summary><p>Hosted reasoning currently uses Groq. Set the credential in the backend environment, never here.</p><label>Cloud model<input value={draft.ai.cloud_model || ''} onChange={e => setDraft({ ...draft, ai: { ...draft.ai, cloud_model: e.target.value } })} /></label>
-              <label className="check-label"><input type="checkbox" checked={draft.ai.share_content} onChange={e => setDraft({ ...draft, ai: { ...draft.ai, share_content: e.target.checked } })} />Allow selected question and document excerpts to be shared</label>
-              <label className="check-label"><input type="checkbox" checked={draft.ai.prefer_cloud} onChange={e => setDraft({ ...draft, ai: { ...draft.ai, prefer_cloud: e.target.checked } })} />Prefer hosted reasoning in hybrid mode</label>
-              {[['daily_budget_usd', 'Daily spending limit (USD)'], ['input_usd_per_million', 'Input price per million tokens (USD)'], ['output_usd_per_million', 'Output price per million tokens (USD)']].map(([key, label]) => <label key={key}>{label}<input type="number" step="0.001" min="0" max="1000" value={draft.ai[key]} onChange={e => setDraft({ ...draft, ai: { ...draft.ai, [key]: Number(e.target.value) } })} /></label>)}</details>
-            <label className="check-label"><input type="checkbox" checked={draft.proactive} onChange={e => setDraft({ ...draft, proactive: e.target.checked })} />Prepare change notices for selected documents while the companion is running</label>
+            <label>Workspace folder<span className="folder-row"><input aria-label="Workspace folder" placeholder="D:\Projects\MyProject" required value={draft.root} onChange={e => setDraft({ ...draft, root: e.target.value })} />
+              {window.electronAPI?.chooseFolder && <button type="button" onClick={chooseFolder}>Browse…</button>}</span></label>
+            <details open={editing}><summary>More settings (optional)</summary>
+              <div className="field-pair"><label>Name <small>Optional. Taken from the folder.</small><input value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label><label>Workspace ID <small>Optional.</small><input pattern="[a-zA-Z0-9_\-]{1,64}" value={draft.id} onChange={e => setDraft({ ...draft, id: e.target.value })} /></label></div>
+              <label>Selected documents <small>One relative path per line. Only these documents are read. Left empty, the text documents at the top of the folder are chosen.</small><textarea aria-label="Selected documents" placeholder={'notes.md\npapers/paper.pdf'} value={draft.documents.join('\n')} onChange={e => setDraft({ ...draft, documents: lines(e.target.value) })} /></label>
+              <details><summary>Applications, files and pages to open</summary><label>Application executable paths<textarea value={apps} onChange={e => setApps(e.target.value)} /></label><label>Files within this workspace<textarea value={files} onChange={e => setFiles(e.target.value)} /></label><label>HTTPS pages<textarea value={urls} onChange={e => setUrls(e.target.value)} /></label></details>
+              <details><summary>Approved project checks</summary><p>Selected project code runs with your user account. Choose code you trust. Every run requires approval.</p><label>Python executable<input value={python} onChange={e => setPython(e.target.value)} placeholder="Absolute path to python.exe" /></label><label>Check scripts or supported modules<small>One per line, e.g. checks.py or -m pytest tests/</small><textarea value={scripts} onChange={e => setScripts(e.target.value)} /></label><label>Expected output files · optional<small>One relative path per check line. A successful exit with a missing file is a failed task. A blank line skips the file check.</small><textarea aria-label="Expected output files" placeholder={'reports/result.txt'} value={outputs} onChange={e => setOutputs(e.target.value)} /></label></details>
+              <div className="field-pair"><label>AI mode<select value={draft.ai.mode} onChange={e => setDraft({ ...draft, ai: { ...draft.ai, mode: e.target.value } })}><option value="hybrid">Hybrid</option><option value="offline">Offline</option><option value="cloud">Cloud-led</option></select></label><label>Installed local model<input value={draft.ai.local_model || ''} onChange={e => setDraft({ ...draft, ai: { ...draft.ai, local_model: e.target.value } })} placeholder="Model name from your local installation" /></label></div>
+              <details><summary>Optional cloud reasoning and spending</summary><p>Hosted reasoning currently uses Groq. Set the credential in the backend environment, never here.</p><label>Cloud model<input value={draft.ai.cloud_model || ''} onChange={e => setDraft({ ...draft, ai: { ...draft.ai, cloud_model: e.target.value } })} /></label>
+                <label className="check-label"><input type="checkbox" checked={draft.ai.share_content} onChange={e => setDraft({ ...draft, ai: { ...draft.ai, share_content: e.target.checked } })} />Allow selected question and document excerpts to be shared</label>
+                <label className="check-label"><input type="checkbox" checked={draft.ai.prefer_cloud} onChange={e => setDraft({ ...draft, ai: { ...draft.ai, prefer_cloud: e.target.checked } })} />Prefer hosted reasoning in hybrid mode</label>
+                {[['daily_budget_usd', 'Daily spending limit (USD)'], ['input_usd_per_million', 'Input price per million tokens (USD)'], ['output_usd_per_million', 'Output price per million tokens (USD)']].map(([key, label]) => <label key={key}>{label}<input type="number" step="0.001" min="0" max="1000" value={draft.ai[key]} onChange={e => setDraft({ ...draft, ai: { ...draft.ai, [key]: Number(e.target.value) } })} /></label>)}</details>
+              <label className="check-label"><input type="checkbox" checked={draft.proactive} onChange={e => setDraft({ ...draft, proactive: e.target.checked })} />Prepare change notices for selected documents while the companion is running</label>
+            </details>
             <button className="primary">Save workspace</button></form> : view === 'missions' ? <>
             {!jobs.length && <div className="suggestions">{['Resume my project', 'Compare my selected documents', 'Where did I stop?'].map(text => <button key={text} disabled={!workspace} onClick={() => send(text)}>{text}<span>↗</span></button>)}</div>}
             <div className="mission-feed" aria-live="polite">{jobs.map(job => <article className={`mission-card status-${job.state}`} key={job.id}><div className="card-top"><span>{job.state.replaceAll('_', ' ')}</span><time>{new Date(job.created * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time></div><h3>{job.prompt}</h3>

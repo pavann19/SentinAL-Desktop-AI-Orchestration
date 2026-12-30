@@ -93,7 +93,12 @@ def make_router(runtime, authenticate):
     def configure(workspace: str, config: dict):
         if config.get('id') != workspace:
             raise HTTPException(400, 'Workspace ID mismatch')
+        from .runtime import suggest_documents
         from .store import encode
+        # A new workspace may give just its folder; fill in the documents to read.
+        if config.pop('select_documents', False) is True and not config.get('documents') \
+                and isinstance(config.get('root'), str):
+            config['documents'] = suggest_documents(config['root'])
         if len(encode(config)) > 32000:
             raise HTTPException(413, 'Workspace configuration too large')
         return call(runtime.configure, config)

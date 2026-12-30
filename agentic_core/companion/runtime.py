@@ -19,7 +19,7 @@ from agentic_core.instance_lock import InstanceLock, WorkerBusy
 from .models import Models
 from .observations import observe_outputs, validate_postconditions
 from .processes import OwnedProcess
-from .store import LeaseLost, Store, encode
+from .store import LeaseLost, Store, encode, time_limited
 
 
 def digest(value):
@@ -52,6 +52,39 @@ def selected_path(root, relative):
     if path.stat().st_size > 2_000_000:
         raise ValueError('Selected file exceeds 2 MB')
     return path
+
+
+_SECRET_NAME = re.compile(r'password|passwd|secret|credential|token|private|apikey|api[_-]key', re.IGNORECASE)
+
+
+def suggest_documents(root, limit=20, budget=16_000_000):
+    """Readable top-level text documents of a new workspace, README first.
+
+    Subfolders and names that suggest secrets are left for the user to add."""
+    folder = Path(root)
+    if not folder.is_absolute() or not folder.is_dir():
+        return []
+    found = []
+    for path in folder.iterdir():
+        if path.suffix.lower() not in {'.txt', '.md', '.rst', '.pdf'} or _SECRET_NAME.search(path.name):
+            continue
+        try:
+            selected_path(folder, path.name)
+            stat = path.stat()
+        except (OSError, ValueError, PermissionError):
+            continue
+        found.append((not path.stem.lower().startswith('readme'), -stat.st_mtime, path.name, stat.st_size))
+    chosen, total = [], 0
+    for _, _, name, size in sorted(found):
+        if len(chosen) >= limit or total + size > budget:
+            continue
+        try:
+            passages({'root': str(folder), 'documents': [name]})  # An unreadable PDF would break every question.
+        except Exception:
+            continue
+        chosen.append(name)
+        total += size
+    return chosen
 
 
 def validate_workspace(value):
@@ -310,8 +343,13 @@ class Runtime:
             actions = [{'tool': 'open', 'targets': config['targets']}]
         elif re.match(r'open\s+', request):
             query = re.sub(r'^open\s+', '', request).strip(' .!?')
-            targets = [target for target in config['targets'] if query in
-                       (Path(target['path']).stem.lower() if target['kind'] != 'url' else urlparse(target['url']).netloc.lower())]
+            # Nothing reviews this before it opens, so a match needs the whole name or
+            # at least three characters of it.
+            targets = []
+            for target in config['targets']:
+                name = (Path(target['path']).stem if target['kind'] != 'url' else urlparse(target['url']).netloc).lower()
+                if query and (query == name or (len(query) >= 3 and query in name)):
+                    targets.append(target)
             if not targets:
                 raise PermissionError('No selected application, file or page matches. Add it in workspace settings first.')
             actions = [{'tool': 'open', 'targets': targets}]
@@ -343,7 +381,9 @@ class Runtime:
         if source_version(self.store.workspace(workspace)) != version:
             raise PermissionError('Workspace/source changed during preparation; prepare again')
         plan = {'actions': actions, 'version': version, 'expires': now + 300,
-                'requires_approval': any(a['tool'] in {'open', 'checks'} or
+                # Opening a listed target needs no review: the user chose it in the
+                # workspace, and it can only be a program, document or https page.
+                'requires_approval': any(a['tool'] == 'checks' or
                                          (a['tool'] == 'answer' and a['preview']['cloud']) for a in actions),
                 'scope': workspace, 'schema': 1}
         plan['hash'] = digest(plan)
@@ -420,8 +460,8 @@ class Runtime:
         state = 'completed'
         try:
             config = self.validate_plan(job)
-            if job['plan']['requires_approval'] and time.time() >= job['plan']['expires']:
-                raise PermissionError('Approved plan expired before execution')
+            if time_limited(job['plan']) and time.time() >= job['plan']['expires']:
+                raise PermissionError('This request expired before it ran; ask again')
             for action in job['plan']['actions']:
                 self.guard(job)
                 self.validate_plan(job)

@@ -218,13 +218,12 @@ def test_desktop_locked_and_false_success(lab):
     runtime.session_available = lambda: False
     runtime.opener = lambda *_: pytest.fail('Locked desktop must not be touched')
     job = runtime.prepare('lab', 'session-a', 'locked', 'Open workspace')
-    runtime.approve(job['id'], 'lab', 'session-a', job['plan']['hash'])
+    assert job['state'] == 'queued'  # Listed targets open without an approval step.
     runtime.run_once()
     assert runtime.store.job(job['id'], 'lab', 'session-a')['state'] == 'blocked'
     runtime.session_available = lambda: True
     runtime.opener = lambda *_: {'verified': False, 'summary': 'request returned without observed effect'}
     job = runtime.prepare('lab', 'session-a', 'unverified', 'Open workspace')
-    runtime.approve(job['id'], 'lab', 'session-a', job['plan']['hash'])
     runtime.run_once()
     assert runtime.store.job(job['id'], 'lab', 'session-a')['state'] == 'needs_review'
 

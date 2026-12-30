@@ -13,6 +13,11 @@ def encode(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
 
 
+def time_limited(plan):
+    """Approvals and requests to open something go stale: nothing opens long after it was asked for."""
+    return plan['requires_approval'] or any(action['tool'] == 'open' for action in plan['actions'])
+
+
 class LeaseLost(RuntimeError):
     """A worker may no longer publish evidence or start another effect."""
 
@@ -158,11 +163,11 @@ class Store:
     def expire_pending(db, now):
         for row in db.execute("SELECT id,plan FROM jobs WHERE state IN ('needs_approval','queued')").fetchall():
             plan = json.loads(row['plan'])
-            if plan['requires_approval'] and now >= plan['expires']:
+            if time_limited(plan) and now >= plan['expires']:
                 db.execute("UPDATE jobs SET state='blocked',updated=?,result=? WHERE id=?",
-                           (now, encode({'summary': 'Approval expired; prepare a fresh task.', 'results': [],
+                           (now, encode({'summary': 'This request expired before it ran; ask again.', 'results': [],
                                          'verified': False}), row['id']))
-                Store.event(db, row['id'], 'blocked', 'Approval expired before dispatch')
+                Store.event(db, row['id'], 'blocked', 'Request expired before dispatch')
 
     @staticmethod
     def recover_expired(db, now):

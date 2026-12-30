@@ -32,11 +32,11 @@ venv\Scripts\python.exe companion_server.py
 
 After the frontend has been built, open `http://127.0.0.1:8000/`. Enter the token from `.companion_token` in the selected data folder. The token stays in browser memory. A non-secret conversation identifier persists locally so task history survives reloads.
 
-Select **Add workspace**. Choose the exact folder, documents, applications, pages and check scripts the assistant may use. A workspace folder alone does not authorize reading all its documents. Checks execute selected trusted project code with your user account; they are not an OS sandbox. Executable arguments are reviewed before execution. Do not select untrusted project code.
+Select **Add workspace** and choose a folder; that is enough to start. The name comes from the folder and the readable text documents at its top level are selected, skipping names that suggest secrets. Under **More settings**, change the documents and add the applications, pages and check scripts the assistant may use. Subfolders are read only if you add them.\n\nOpening a listed application, file or page runs at once. Checks and hosted-model requests still wait for your approval. Checks execute selected trusted project code with your user account; they are not an OS sandbox. Executable arguments are reviewed before execution. Do not select untrusted project code.
 
 Try:
 
-- `Prepare my workspace` — review selected open targets; observe application processes. File/page launch requests remain **needs review** until an independent observer can prove the result.
+- `Prepare my workspace` — open the listed targets; observe application processes. File/page launch requests remain **needs review** until an independent observer can prove the result.
 - `Compare my selected documents` — retrieve exact source passages, with file/page/line references and content hashes. With a configured model, also prepare a cited synthesis. Without a model, the result is explicitly labelled source excerpts.
 - `Resume my project` — combine recorded context, selected targets, documents and approved checks. Save the resulting session record.
 - `Explain the second failure` — retrieve the second failed check from this conversation's recorded outcome, including after restart.
