@@ -183,9 +183,7 @@ class DeviceSelector:
                 # device. Compare the whole preferred group, not its first
                 # barely-nonzero endpoint.
                 if len(scored) == len(preferred_matches):
-                    # The entry Windows itself uses wins over a louder duplicate.
-                    group = sorted(scored, key=lambda item: (
-                        item['rms'] <= 1.0, item['idx'] != default_idx, -item['rms']))
+                    group = sorted(scored, key=lambda item: item['rms'], reverse=True)
                     if group[0]['rms'] > 1.0:
                         return group
             elif rms > 1.0 and c['idx'] == default_idx:

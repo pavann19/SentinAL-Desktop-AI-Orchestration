@@ -1,4 +1,4 @@
-"""The microphone Windows uses is chosen over a louder driver-level duplicate."""
+"""A driver-level duplicate of a microphone is not chosen, however loud it measures."""
 from types import SimpleNamespace
 
 from interfaces.voice import stt_service
@@ -18,7 +18,7 @@ def _choose(monkeypatch, devices, levels, preferred='Headset X', default=0):
     return selector.pick_best()['idx']
 
 
-def test_windows_default_beats_a_louder_direct_driver_entry(monkeypatch):
+def test_a_louder_direct_driver_entry_is_skipped(monkeypatch):
     devices = [('Headset X', 0), ('Headset X', 1), ('Headset X', 2)]
     assert _choose(monkeypatch, devices, {0: 17.0, 1: 2.0, 2: 25.0}) == 0
 
