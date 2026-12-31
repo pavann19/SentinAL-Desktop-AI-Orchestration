@@ -2,5 +2,5 @@
 fastapi==0.135.2
 uvicorn==0.42.0
 psutil==6.1.1
-pypdf==6.19.0
+pypdf==7.2.0
 pyinstaller==6.16.0
