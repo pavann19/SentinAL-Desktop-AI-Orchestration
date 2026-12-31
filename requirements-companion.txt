@@ -1,0 +1,6 @@
+# Lightweight desktop/backend packaging profile. No model weights or voice listener.
+fastapi==0.135.2
+uvicorn==0.42.0
+psutil==6.1.1
+pypdf==7.2.0
+pyinstaller==6.16.0

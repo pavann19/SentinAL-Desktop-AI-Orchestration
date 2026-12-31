@@ -1,3 +1,4 @@
+import { AnimatePresence, motion as Motion } from 'framer-motion';
 import useSystemStore from '../../store/useSystemStore';
 
 /* ═══════════════════════════════════════════════════

@@ -82,6 +82,17 @@ ACTION_TIER_OVERRIDES: dict[str, dict[str, str]] = {
 }
 
 
+# Everyday applications that open without asking. Shells, terminals, system tools
+# and anything given as a path still need approval.
+TRUSTED_APPS = frozenset(
+    name + suffix
+    for name in ("notepad", "calc", "calculator", "mspaint", "explorer", "chrome", "msedge", "firefox",
+                 "brave", "winword", "excel", "powerpnt", "outlook", "msteams", "code", "spotify",
+                 "discord", "snippingtool")
+    for suffix in ("", ".exe")
+) | {"ms-settings:"}
+
+
 def tier_for(step: dict) -> str:
     """
     Resolves the containment tier for a single validated step dict.
@@ -102,9 +113,8 @@ def tier_for(step: dict) -> str:
     if intent == "ApplicationLaunchIntent":
         target = str(step.get("target", "") or "").strip().lower()
         # Arbitrary executables, scripts and explicit paths are code execution.
-        # Only fixed application names retain the low-risk launch classification.
-        if target and target not in {"notepad", "notepad.exe", "calc", "calc.exe",
-                                     "calculator", "mspaint", "mspaint.exe"}:
+        # Only the fixed everyday names keep the low-risk launch classification.
+        if target and target not in TRUSTED_APPS:
             return T3
 
     overrides = ACTION_TIER_OVERRIDES.get(intent)

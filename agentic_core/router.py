@@ -1,9 +1,23 @@
+import os
+import re
 import warnings
 
 import numpy as np
 
 # Suppress huggingface warnings about symlinks
 warnings.filterwarnings("ignore", module="huggingface_hub")
+
+
+def needs_semantic_review(intent: str, prompt: str) -> bool:
+    """A confident embedding score cannot override contradictory action syntax."""
+    text = prompt.casefold()
+    if intent == 'MediaControlIntent':
+        return not re.search(r'\b(?:pause|resume|stop|skip|mute|unmute|volume|next|previous|louder|quieter)\b', text)
+    if intent == 'ConversationalIntent':
+        return bool(re.search(
+            r"\b(?:let['’]?s|please|can you|could you|i need you to)\s+"
+            r'(?:play|open|launch|search|delete|install|create|build|scaffold)\b', text))
+    return False
 
 # ── Expanded Intent Phrase Bank ─────────────────────────────────────────────
 # Fix 3.5: Expanded from ~7 to 25+ diverse anchor phrases per intent.
@@ -695,6 +709,12 @@ class SemanticRouter:
         if not normalized:
             return {"intent": "UnknownIntent", "confidence": 0.0}
 
+        from agentic_core.command_grammar import explicit_intent
+        # Experimental grammar stays opt-in: paired testing found real-data regressions.
+        explicit = explicit_intent(prompt) if os.getenv('SENTINAL_COMMAND_GRAMMAR', 'false') == 'true' else None
+        if explicit:
+            return {'intent': explicit, 'confidence': 1.0, 'margin': None, 'is_ambiguous': False,
+                    'source': 'explicit_grammar', 'confidence_kind': 'rule_match_not_probability'}
         lexical = self._keyword_fallback(normalized)
         if lexical["intent"] in {"WebNavigationIntent", "FileDeletionIntent"}:
             return lexical
@@ -765,6 +785,7 @@ class SemanticRouter:
         is_ambiguous = bool(
             highest_score >= 0.40 and margin is not None and margin < AMBIGUITY_MARGIN_THRESHOLD
         )
+        is_ambiguous = is_ambiguous or needs_semantic_review(best_intent, prompt)
 
         # Calibrated threshold: 0.40 accepts natural commands, rejects symbol-heavy garbage
         if highest_score < 0.40:

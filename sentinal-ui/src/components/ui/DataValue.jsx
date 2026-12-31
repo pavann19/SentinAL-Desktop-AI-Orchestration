@@ -56,11 +56,12 @@ export default function DataValue({
     const wasNull = prevRef.current === null || prevRef.current === undefined;
     const isReal = value !== null && value !== undefined;
     
-    prevRef.current = value;
     if (wasNull && isReal) {
       const frame = requestAnimationFrame(() => setArrived(true));
+      prevRef.current = value;
       return () => cancelAnimationFrame(frame);
     }
+    prevRef.current = value;
   }, [value]);
 
   // ── Count-up animation for numeric values ──

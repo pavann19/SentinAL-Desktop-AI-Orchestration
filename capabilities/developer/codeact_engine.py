@@ -261,7 +261,14 @@ def generate_and_run(prompt: str, llm) -> str:
             sentinel_in_script = (
                 f"{_SANDBOX_SHARE}\\{sentinel_filename}" if use_sandbox else host_sentinel_path
             )
-            script = build_sentinel_header() + script + build_sentinel_footer(sentinel_in_script)
+            output_in_script = f"{_SANDBOX_SHARE}\\output.log" if use_sandbox else os.path.join(run_dir, 'output.log')
+            transcript_start = (
+                "$__sentinal_transcript = $false\n"
+                f"try {{ Start-Transcript -Path '{output_in_script.replace(chr(39), chr(39) * 2)}' -Force | Out-Null; $__sentinal_transcript = $true }} catch {{ }}\n"
+            )
+            script = (transcript_start + build_sentinel_header() + script
+                      + build_sentinel_footer(sentinel_in_script)
+                      + "\nif ($__sentinal_transcript) { Stop-Transcript | Out-Null }\n")
         except Exception as e:
             _logger.warning(f"[CodeAct] Could not attach completion sentinel (non-fatal): {e}")
             host_sentinel_path = None
@@ -293,7 +300,8 @@ def generate_and_run(prompt: str, llm) -> str:
                     label="codeact",
                     sentinel_path=host_sentinel_path,
                     pid=proc.pid,
-                    expected_state={"script_path": script_path, "sandboxed": True},
+                    expected_state={"script_path": script_path, "sandboxed": True,
+                                    "output_path": os.path.join(run_dir, 'output.log')},
                 )
             except Exception as e:
                 _logger.warning(f"[CodeAct] Could not register process watch (non-fatal): {e}")
@@ -334,7 +342,8 @@ def generate_and_run(prompt: str, llm) -> str:
                 label="codeact",
                 sentinel_path=host_sentinel_path,
                 pid=proc.pid,
-                expected_state={"script_path": script_path, "sandboxed": False},
+                expected_state={"script_path": script_path, "sandboxed": False,
+                                "output_path": os.path.join(run_dir, 'output.log')},
             )
         except Exception as e:
             _logger.warning(f"[CodeAct] Could not register process watch (non-fatal): {e}")

@@ -1,6 +1,7 @@
 import concurrent.futures
 import os
 import re
+import threading
 
 # Known LLM refusal/hallucination patterns to detect and discard
 _REFUSAL_PATTERNS = [
@@ -22,17 +23,21 @@ _CORRECTION_TIMEOUT = float(os.getenv("NLP_CORRECTION_TIMEOUT", "3.0"))
 
 class TranscriptionCorrector:
     """
-    Lightweight neural polishing layer using few-shot prompting.
-    Takes raw, noisy Deepgram transcripts and returns clean, grammatical text.
-    Falls back to the original text if the LLM refuses, hallucinates, or times out.
-
-    V2.0 — Fix 2.6: Hard timeout on LLM call via concurrent.futures.
+    Preserve recognized command text by default, without loading a model.
+    Optional case polishing has a bounded wait and one in-flight request.
+    Model output cannot change command words, punctuation, paths or URLs.
     """
     def __init__(self):
         from config.settings import BrainConfig
-        print("[STT Corrector] Initializing neural polish layer via BrainConfig")
+        self._lock = threading.Lock()
+        self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="STT-polish")
+        self._pending = None
+        self.llm = None
+        enabled = os.getenv("SENTINAL_NEURAL_CORRECTION", "0").lower() in ("1", "true", "yes")
+        print(f"[STT Corrector] Neural polishing {'enabled' if enabled else 'disabled; preserving transcript'}.")
         try:
-            self.llm = BrainConfig.get_correction_llm()
+            if enabled:
+                self.llm = BrainConfig.get_correction_llm()
         except Exception as e:
             print(f"[STT Corrector] Failed to initialize LLM: {e}")
             self.llm = None
@@ -67,6 +72,9 @@ RULES:
         raw_text = raw_text.strip()
         if not self.llm or not raw_text or len(raw_text) < 3:
             return raw_text
+        # Case is meaningful in URLs and text payloads. Never rewrite them.
+        if re.search(r"[:/\\]", raw_text) or re.match(r"^(?:type|dictate|write)\b", raw_text, re.IGNORECASE):
+            return raw_text
 
         try:
             from langchain_core.messages import HumanMessage, SystemMessage
@@ -75,14 +83,17 @@ RULES:
                 HumanMessage(content=f"INPUT: {raw_text}\nOUTPUT:")
             ]
 
-            # Fix 2.6: Hard timeout — don't stall the STT→Intent pipeline
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                future = pool.submit(self.llm.invoke, messages)
-                try:
-                    response = future.result(timeout=_CORRECTION_TIMEOUT)
-                except concurrent.futures.TimeoutError:
-                    print(f"[STT Corrector] LLM timed out after {_CORRECTION_TIMEOUT}s — using original transcript.")
+            # One bounded worker; timeout does not wait on executor shutdown.
+            with self._lock:
+                if self._pending is not None and not self._pending.done():
                     return raw_text
+                future = self._pool.submit(self.llm.invoke, messages)
+                self._pending = future
+            try:
+                response = future.result(timeout=_CORRECTION_TIMEOUT)
+            except concurrent.futures.TimeoutError:
+                print(f"[STT Corrector] Timed out after {_CORRECTION_TIMEOUT}s; preserving transcript.")
+                return raw_text
 
             corrected = response.content.strip()
 
@@ -99,6 +110,9 @@ RULES:
                 print("[STT Corrector] Suspicious expansion detected — using original transcript.")
                 return raw_text
 
+            # Case-only changes are safe; preserve every other payload byte.
+            if corrected.casefold() != raw_text.casefold():
+                return raw_text
             return corrected
 
         except Exception as e:

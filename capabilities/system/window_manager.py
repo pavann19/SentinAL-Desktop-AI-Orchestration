@@ -21,7 +21,7 @@ def handle_window_management(target: str, prompt: str) -> str:
     # writing this test file - a systemic pattern, not a one-off.
     try:
         from agentic_core.processor import _get_routing_llm
-        llm = _get_routing_llm("Window Action Classification")
+        llm = _get_routing_llm(prompt_text, "Window Action Classification")
         classification_prompt = (
             f"You are a Window Management controller. Classify this user command: '{prompt_text}'.\n"
             "Must output EXACTLY ONE of these strings: 'screenshot', 'snap_left', 'snap_right', 'minimize_all', 'maximize', 'switch_desktop'.\n"

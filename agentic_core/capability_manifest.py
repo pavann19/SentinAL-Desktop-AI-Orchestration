@@ -71,6 +71,23 @@ def contract_for(intent: str) -> CapabilityContract | None:
     return CONTRACT_MAP.get(intent)
 
 
+def validate_plan(steps: list) -> tuple[bool, str]:
+    """Check every capability's declared parameters before plan dispatch.
+
+    This adds schema enforcement without replacing validator, broker,
+    confirmation, observed execution, or the executor's existing handlers.
+    """
+    if not isinstance(steps, list) or not steps:
+        return False, 'plan must be a nonempty list'
+    for index, step in enumerate(steps):
+        if not isinstance(step, dict):
+            return False, f'step {index + 1} must be an object'
+        ok, reason = validate_params(step.get('intent', ''), step)
+        if not ok:
+            return False, f'step {index + 1}: {reason}'
+    return True, ''
+
+
 # ── advisory schema pre-check ──────────────────────────────────────────────
 
 _TYPE_MAP = {"str": str, "bool": bool, "int": int, "list": list, "dict": dict}

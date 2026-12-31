@@ -93,6 +93,7 @@ class TestGetCloudLlmDispatch:
     def test_single_key_returns_plain_chatgroq_not_the_wrapper(self, monkeypatch):
         """Backward compatibility: with one key configured, the return type
         must be unchanged from before this feature existed."""
+        monkeypatch.setattr('config.settings.OFFLINE', False)  # The client constructor below is mocked.
         monkeypatch.setenv("GROQ_API_KEY", "solo-key")
         monkeypatch.delenv("GROQ_API_KEY_2", raising=False)
         with patch("langchain_groq.ChatGroq") as mock_cls:
@@ -103,6 +104,7 @@ class TestGetCloudLlmDispatch:
 
     def test_multiple_keys_returns_rotating_wrapper(self, monkeypatch):
         from config.settings import _RotatingGroqLLM
+        monkeypatch.setattr('config.settings.OFFLINE', False)  # Test factory selection without a network call.
         monkeypatch.setenv("GROQ_API_KEY", "key-one")
         monkeypatch.setenv("GROQ_API_KEY_2", "key-two")
         with patch("langchain_groq.ChatGroq", return_value=MagicMock()):

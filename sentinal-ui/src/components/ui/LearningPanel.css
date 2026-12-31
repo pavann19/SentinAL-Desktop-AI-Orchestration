@@ -1,0 +1,16 @@
+.sentinal-learning-panel input,
+.sentinal-learning-panel select {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 5px 0 9px;
+  padding: 7px;
+  border: 1px solid #456;
+  border-radius: 4px;
+  background: #102532;
+  color: #e5f4fa;
+  font: inherit;
+}
+.sentinal-learning-panel p { margin: 8px 0; }
+.sentinal-learning-panel pre { overflow-wrap: anywhere; white-space: pre-wrap; }
+.sentinal-learning-panel a { color: #8bd5ff; text-decoration: underline; }

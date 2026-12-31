@@ -26,6 +26,13 @@ _PROTECTED_PROCESS_PREFIXES = {
 }
 
 
+class ProcessSnapshot(list):
+    """A list-compatible result that distinguishes no matches from unavailable evidence."""
+    def __init__(self, values=(), *, available=True):
+        super().__init__(values)
+        self.available = available
+
+
 def list_processes(name_filter: str = "") -> list[dict]:
     """
     Returns a list of running processes as structured dicts.
@@ -42,35 +49,41 @@ def list_processes(name_filter: str = "") -> list[dict]:
         )
         if result.returncode != 0:
             _logger.error(f"tasklist failed: {result.stderr.strip()}")
-            return []
+            return ProcessSnapshot(available=False)
 
         processes = []
+        complete = True
+        rows_seen = 0
         reader = csv.reader(io.StringIO(result.stdout))
         for row in reader:
+            rows_seen += 1
             if len(row) < 5:
+                complete = False
                 continue
             name, pid, _, _, mem = row[0], row[1], row[2], row[3], row[4]
             name_clean = name.strip('"')
-            if name_filter and name_filter.lower() not in name_clean.lower():
-                continue
             try:
+                process_id = int(pid.strip('"'))
+                if name_filter and name_filter.lower() not in name_clean.lower():
+                    continue
                 processes.append({
                     "name": name_clean,
-                    "pid": int(pid.strip('"')),
+                    "pid": process_id,
                     "mem_kb": mem.strip('"'),
                 })
             except ValueError:
+                complete = False
                 continue
 
         _logger.info(f"list_processes: found {len(processes)} matching '{name_filter}'")
-        return processes
+        return ProcessSnapshot(processes, available=complete and rows_seen > 0)
 
     except subprocess.TimeoutExpired:
         _logger.error("tasklist timed out after 10s")
-        return []
+        return ProcessSnapshot(available=False)
     except Exception as e:
         _logger.error(f"list_processes error: {e}")
-        return []
+        return ProcessSnapshot(available=False)
 
 
 def kill_process(target: str) -> str:

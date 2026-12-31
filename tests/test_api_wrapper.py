@@ -121,7 +121,12 @@ class TestCapabilityBrokerWiring:
         """The broker runs before validate_steps(), so its fields are on the
         output even when validation later denies the request."""
         from capabilities.system.api_wrapper import process_command
-        result = await process_command("open system32")
+        # Exercise the real broker/validator with a fixed denied plan, without
+        # depending on a reachable model to extract a known-sensitive target.
+        with patch('agentic_core.processor.extract_intent', return_value=[
+            {'intent': 'ApplicationLaunchIntent', 'target': 'system32'}
+        ]):
+            result = await process_command("open system32")
         assert result["validation"] == "Denied"
         assert "capability_tier" in result
         assert "requires_confirmation" in result
@@ -218,7 +223,7 @@ class TestDirectHumanConfirmChannel:
                 "failure_category": "success", "attempts": 1, "replanned": False}
 
     @pytest.mark.asyncio
-    async def test_disabled_by_default_t3_runs_without_a_token(self):
+    async def test_explicit_synthetic_optout_t3_runs_without_a_token(self):
         from capabilities.system.api_wrapper import process_command
         with patch("agentic_core.confirmation.REQUIRE_CONFIRMATION", False), \
              patch("agentic_core.processor.extract_intent", return_value=[self._T3_STEP]), \
@@ -264,7 +269,7 @@ class TestDirectHumanConfirmChannel:
             # try to use A's token to confirm a DELETE of file_b
             with patch("agentic_core.processor.extract_intent", return_value=[step_b]):
                 b = await process_command("delete file_b.txt", confirm_token=a["confirm_token"])
-        assert b["execution"] == "PendingConfirmation"   # re-challenged, not run
+        assert b["execution"] == "Blocked"  # Invalid grants fail closed without replanning.
         mock_exec.assert_not_called()
 
     @pytest.mark.asyncio

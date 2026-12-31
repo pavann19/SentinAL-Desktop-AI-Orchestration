@@ -47,6 +47,15 @@ def test_is_multistep_query_multistep_returns_true():
         assert is_multistep_query(prompt) is True, f"Expected True for '{prompt}'"
 
 
+@pytest.mark.parametrize('prompt', [
+    'Before I forget, please research Python list comprehension',
+    'my screen is a mess, open Chrome', 'search for first aid training',
+    'find information about Athens', 'search for black and white photography',
+])
+def test_single_request_preamble_or_subject_does_not_invoke_planner(prompt):
+    assert is_multistep_query(prompt) is False
+
+
 # ── Planning with LLM Mock ───────────────────────────────────────────────────
 
 def test_plan_goal_with_llm_generates_dag():

@@ -133,9 +133,9 @@ def build_sentinel_header() -> str:
 
 
 def new_sentinel_path(label: str) -> str:
-    """Allocates a unique sentinel path in the same temp area CodeAct uses."""
-    import tempfile
-    base = os.path.join(os.environ.get("TEMP", tempfile.gettempdir()), "SentinAL_Watches")
+    """Keep completion records in the configured application data boundary."""
+    from config.paths import DATA_DIR
+    base = os.path.join(DATA_DIR, 'process-watches')
     os.makedirs(base, exist_ok=True)
     safe = "".join(c for c in label if c.isalnum() or c in "-_")[:40] or "watch"
     return os.path.join(base, f"{safe}_{uuid.uuid4().hex[:12]}.json")
@@ -374,6 +374,36 @@ def get_task_status(watch_id: str, memory: MemoryManager | None = None) -> dict 
         return mem.get_process_watch(watch_id)
     except Exception as e:
         _logger.warning(f"get_task_status failed for {watch_id[:8] if watch_id else '?'} (non-fatal): {e}")
+        return None
+
+
+def get_task_output(watch_id: str, *, offset: int = 0, limit: int = 8192,
+                    memory: MemoryManager | None = None) -> dict | None:
+    """Bounded incremental output from the task's own CodeAct run directory."""
+    import tempfile
+    from pathlib import Path
+    watch = get_task_status(watch_id, memory=memory)
+    if watch is None:
+        return None
+    try:
+        state = watch.get('expected_state') or {}
+        if isinstance(state, str):
+            state = json.loads(state)
+        path = Path(state['output_path']).resolve()
+        script = Path(state['script_path']).resolve()
+        root = Path(tempfile.gettempdir(), 'SentinAL_CodeAct').resolve()
+        if not path.is_relative_to(root) or path.name != 'output.log' or path.parent != script.parent:
+            return None
+        if offset < 0 or not 1 <= limit <= 65536:
+            raise ValueError('Invalid output range')
+        if not path.exists():
+            return {'text': '', 'next_offset': offset, 'status': watch.get('status')}
+        with path.open('rb') as stream:
+            stream.seek(offset)
+            chunk = stream.read(limit)
+        return {'text': chunk.decode('utf-8-sig', errors='replace'),
+                'next_offset': offset + len(chunk), 'status': watch.get('status')}
+    except (OSError, KeyError, TypeError, ValueError):
         return None
 
 

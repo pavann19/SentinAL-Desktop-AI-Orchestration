@@ -1,77 +1,24 @@
-"""
-tests/test_wake_intelligence.py
-Fix 4.5: Wake word engine unit tests.
-Covers 8 cases: exact match, phonetic alias, false positive, suppression,
-interrupt, embedded command, interrupt-in-wake edge case, low confidence.
-"""
-import sys
-import os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-
+"""Tests for the actual transcript wake engine; no hardware or silent skips."""
 import pytest
-from unittest.mock import patch, MagicMock
+from interfaces.voice.wake_intelligence import WakeIntelligenceEngine
 
+@pytest.mark.parametrize('text', ['Jarvis', 'Hey Jarvis', 'Hey, Jarvis!', 'okay jarves'])
+def test_wake_variants(text):
+    assert WakeIntelligenceEngine().process(text).is_wake
 
-class TestWakeIntelligence:
+@pytest.mark.parametrize('text', ['', 'harvest time', 'java service', 'Hey Jack', 'Hey Janice', 'What is the time now?', 'open chrome'])
+def test_non_wake_speech_is_rejected(text):
+    assert not WakeIntelligenceEngine().process(text).is_wake
 
-    @pytest.fixture(autouse=True)
-    def load_engine(self):
-        """Import WakeIntelligenceLayer — skip if porcupine not available."""
-        try:
-            from interfaces.voice.wake_intelligence import WakeIntelligenceLayer
-            self.WakeIntelligenceLayer = WakeIntelligenceLayer
-        except Exception as e:
-            pytest.skip(f"WakeIntelligenceLayer not importable in test env: {e}")
+def test_stop_is_interrupt():
+    assert WakeIntelligenceEngine().process('stop').is_interrupt
 
-    def _make_engine(self, **kwargs):
-        """Create a WakeIntelligenceLayer with mocked Porcupine to avoid hardware."""
-        with patch("pvporcupine.create") as mock_pvp:
-            mock_pvp.return_value = MagicMock(sample_rate=16000, frame_length=512)
-            try:
-                engine = self.WakeIntelligenceLayer()
-                return engine
-            except Exception as e:
-                pytest.skip(f"Cannot create engine without valid Porcupine key: {e}")
+def test_embedded_command():
+    result = WakeIntelligenceEngine().process('Hey Jarvis, open Chrome')
+    assert result.is_wake and result.is_embedded
+    assert result.clean_command == 'open Chrome'
 
-    def test_exact_wake_word(self):
-        """'jarvis' should be detected as a wake word."""
-        engine = self._make_engine()
-        if not hasattr(engine, "process_text"):
-            pytest.skip("Engine does not implement process_text for unit testing")
-        result = engine.process_text("jarvis")
-        assert result.get("is_wake") is True
-
-    def test_false_positive_rejected(self):
-        """'harvest time' should NOT trigger wake detection."""
-        engine = self._make_engine()
-        if not hasattr(engine, "process_text"):
-            pytest.skip("Engine does not implement process_text for unit testing")
-        result = engine.process_text("harvest time")
-        assert result.get("is_wake") is False
-
-    def test_stop_is_interrupt(self):
-        """'stop' during active task should trigger interrupt."""
-        engine = self._make_engine()
-        if not hasattr(engine, "process_text"):
-            pytest.skip("Engine does not implement process_text for unit testing")
-        result = engine.process_text("stop")
-        assert result.get("is_interrupt") is True
-
-    def test_embedded_command_extracted(self):
-        """'jarvis open spotify' should have is_wake=True and clean embedded command."""
-        engine = self._make_engine()
-        if not hasattr(engine, "process_text"):
-            pytest.skip("Engine does not implement process_text for unit testing")
-        result = engine.process_text("jarvis open spotify")
-        assert result.get("is_wake") is True
-        embedded = result.get("embedded_command", "") or result.get("clean_command", "")
-        assert "spotify" in embedded.lower()
-
-    def test_wake_word_response_not_empty(self):
-        """get_wake_response() must return a non-empty string."""
-        engine = self._make_engine()
-        if not hasattr(engine, "get_wake_response"):
-            pytest.skip("Engine does not implement get_wake_response")
-        response = engine.get_wake_response({})
-        assert isinstance(response, str)
-        assert len(response) > 0
+def test_hardware_wake_keeps_payload():
+    result = WakeIntelligenceEngine().process("Jarvis, what's the time?", hardware_fired=True)
+    assert result.is_wake
+    assert result.clean_command == "what's the time?"

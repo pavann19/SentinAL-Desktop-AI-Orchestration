@@ -143,21 +143,10 @@ class TestMultiStepSplitting:
         parts = split_multistep("search for pizza and calories")
         assert len(parts) == 1, f"object fragment was wrongly split: {parts}"
 
-    def test_known_limitation_multiword_object_phrases_still_split(self):
-        """Documents pre-existing behaviour, NOT a regression.
-
-        split_multistep()'s docstring long claimed it prevents
-        'search for pizza and calorie info' from splitting. It never did:
-        'calorie info' is exactly 2 words and satisfies the word-count guard.
-        Verified identical against the pre-fix code. Correctly rejecting this
-        needs semantic understanding of whether a fragment is a standalone
-        command, which the deterministic splitter does not attempt.
-
-        Asserted so the real behaviour is pinned and the limitation stays
-        visible rather than being mistaken for a new bug later.
-        """
+    def test_multiword_object_is_not_a_second_action(self):
+        """A former limitation: word count alone treated an object as a command."""
         parts = split_multistep("search for pizza and calorie info")
-        assert len(parts) == 2
+        assert len(parts) == 1
 
     def test_splits_two_full_clauses(self):
         parts = split_multistep("open notepad and then close it")

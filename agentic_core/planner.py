@@ -22,13 +22,15 @@ MAX_PLAN_STEPS = int(os.getenv("SENTINAL_PLANNER_MAX_STEPS", "10"))
 # Connectors and sequential transition words signaling multi-step intent
 _MULTISTEP_TRANSITIONS = (
     "and then", "then", "after that", "afterwards", "followed by",
-    "and also", "and next", "subsequently", "first",
+    "and also", "and next", "subsequently",
 )
 
 _ACTION_VERBS = (
     "open", "launch", "start", "run", "search", "find", "play", "listen",
     "delete", "remove", "erase", "close", "kill", "terminate", "type",
     "create", "make", "scaffold", "install", "add", "summarize", "plot",
+    "paste", "research", "show", "check", "tell", "write", "browse", "navigate", "do",
+    "what", "how", "who",
 )
 
 
@@ -46,7 +48,7 @@ def is_multistep_query(prompt: str) -> bool:
     p = prompt.strip().lower()
 
     # Explicit multi-step transitional phrases
-    if any(trans in p for trans in _MULTISTEP_TRANSITIONS):
+    if any(re.search(r'\b' + re.escape(trans) + r'\b', p) for trans in _MULTISTEP_TRANSITIONS):
         return True
 
     # Check for conjunction 'and' or comma separating multiple clauses/verbs
@@ -60,7 +62,8 @@ def is_multistep_query(prompt: str) -> bool:
                 words = part.split()
                 if not words:
                     continue
-                if any(part.startswith(v) or (len(words) > 1 and words[0] in _ACTION_VERBS) for v in _ACTION_VERBS) or len(words) >= 2:
+                command = re.sub(r'^(?:please |could you |can you |i need you to )', '', part)
+                if any(re.match(re.escape(verb) + r'\b', command) for verb in _ACTION_VERBS):
                     action_parts_count += 1
 
             if action_parts_count >= 2:
@@ -223,7 +226,6 @@ class GoalGraphPlanner:
             return recipe
 
         try:
-            llm = BrainConfig.get_routed_llm(prompt, "Planner")
             plan_prompt = (
                 f"{PLANNER_SYSTEM_PROMPT}\n\n"
                 f"User Goal: '{prompt}'\n\n"
@@ -249,6 +251,9 @@ class GoalGraphPlanner:
             world = _world_context(prompt)
             if world:
                 plan_prompt = f"{plan_prompt}\n\n{world}"
+
+            # The privacy check reads everything that is about to be sent.
+            llm = BrainConfig.get_routed_llm("\n".join(p for p in (prompt, hint, world) if p), "Planner")
 
             response = llm.invoke([("system", plan_prompt)])
             steps_data = _safe_parse_plan_json(response.content)
@@ -308,7 +313,8 @@ class GoalGraphPlanner:
         )
 
         try:
-            llm = BrainConfig.get_routed_llm(failed_node.prompt, "Planner")
+            sent = (graph.goal_description, failed_node.target, failed_node.prompt, critic_feedback)
+            llm = BrainConfig.get_routed_llm("\n".join(str(p) for p in sent if p), "Planner")
             replan_prompt = (
                 f"{PLANNER_SYSTEM_PROMPT}\n\n"
                 f"Original Goal: '{graph.goal_description}'\n"

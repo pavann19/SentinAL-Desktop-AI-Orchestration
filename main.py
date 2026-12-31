@@ -16,7 +16,9 @@ import time
 
 SERVER_START_TIME = time.time()
 import asyncio
+import importlib
 import json
+import re
 
 import psutil
 
@@ -40,13 +42,25 @@ def load_env_config():
                         key, val = line.split("=", 1)
                         key, val = key.strip(), val.strip()
                         config[key] = val
-                        os.environ[key] = val  # Push to global environment
+                        os.environ.setdefault(key, val)  # Explicit process configuration wins.
             print(f"[SRE] Environment loaded: {list(config.keys())}")
         except Exception as e: 
             print(f"[SRE] Env Load Error: {e}")
     return config
 
 SYNC_CONFIG = load_env_config()
+
+# Recover interrupted reviewed activations before importing editable modules.
+# A live activation helper holds this lock throughout restart/health checking.
+from agentic_core.learning.activation import recover_pending as recover_learning_activation
+from agentic_core.learning.service import get_store as get_learning_store
+from agentic_core.learning.worker import InstanceLock as LearningActivationLock
+
+try:
+    with LearningActivationLock(get_learning_store().root / 'activation.lock'):
+        recover_learning_activation(get_learning_store())
+except RuntimeError:
+    pass  # An activation helper owns the transaction; do not revert its restart.
 os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 os.environ["OMP_NUM_THREADS"] = "1"
 
@@ -58,6 +72,8 @@ SYSTEM_CONFIG = {
 
 import secrets
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from functools import partial
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -89,6 +105,9 @@ from interfaces.voice.nlp_correction import corrector
 async def lifespan(app: FastAPI):
     """// System Lifecycle Manager"""
     task_manager.start()
+    companion_runtime.start()
+    from agentic_core.learning import service as learning_service
+    learning_service.start(task_manager)
     from interfaces.voice.stt_service import start_listening, stop_listening
     loop = asyncio.get_running_loop()
 
@@ -225,6 +244,11 @@ async def lifespan(app: FastAPI):
         if len(re.sub(r'[^a-zA-Z0-9]', '', text)) < 2:
             return
         print(f"[STT] Forwarding raw transcript: {text}")
+        import uuid
+
+        from interfaces.voice.metrics import emit
+        voice_id = uuid.uuid4().hex
+        emit('recognized', trace=voice_id, text=text)
         
         # Fix 2.5: Route to the most-recently connected agent client (deterministic)
         ws = max(active_agent_clients, key=active_agent_clients.get, default=None)
@@ -249,7 +273,8 @@ async def lifespan(app: FastAPI):
             
             conversation_manager.update_interaction()
             # Use the global execute_agent_task already defined in this file
-            await task_manager.submit_task(clean_text, ws, execute_agent_task)
+            from functools import partial
+            await task_manager.submit_task(clean_text, ws, partial(execute_agent_task, voice_trace_id=voice_id))
 
         if not loop.is_closed():
             asyncio.run_coroutine_threadsafe(_submit(), loop)
@@ -265,12 +290,25 @@ async def lifespan(app: FastAPI):
                 active_telemetry_clients.discard(ws)
             await asyncio.sleep(5)
 
+    # Load the intent router now, off the event loop, so the first command does not
+    # pay for it.
+    async def _warm_up_router():
+        try:
+            await asyncio.to_thread(importlib.import_module, "agentic_core.router")
+        except Exception as e:
+            print(f"[RELIABILITY] Router warm-up failed; it will load on first use: {e}")
+
+    warm_up = loop.create_task(_warm_up_router())
+
     # Run STT listener in daemon thread
     start_listening(on_transcript=on_stt_transcript, on_wake=on_stt_wake, on_interrupt=on_stt_interrupt)
     loop.create_task(_watchdog())
     loop.create_task(conversation_manager.heartbeat())
 
     yield
+    warm_up.cancel()
+    companion_runtime.close()
+    await learning_service.stop()
     try:
         if stop_supervisor is not None:
             await stop_supervisor()
@@ -308,12 +346,10 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
 # Fix 1.3: CORS locked to localhost only (was open to all origins)
 _UI_PORT = int(os.getenv("SENTINAL_UI_PORT", "5173"))
+_UI_ORIGINS = (f'http://localhost:{_UI_PORT}', f'http://127.0.0.1:{_UI_PORT}')
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        f"http://localhost:{_UI_PORT}",
-        f"http://127.0.0.1:{_UI_PORT}",
-    ],
+    allow_origins=list(_UI_ORIGINS),
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -409,6 +445,15 @@ async def authenticate_websocket(websocket: WebSocket) -> bool:
     await websocket.send_json({"type": "authenticated"})
     return True
 
+from agentic_core.learning.api import make_router as make_learning_router
+
+app.include_router(make_learning_router(require_api_token))
+from agentic_core.companion.api import make_router as make_companion_router
+from agentic_core.companion.runtime import Runtime as CompanionRuntime
+from config.paths import APP_DATA_ROOT
+
+companion_runtime = CompanionRuntime(os.path.join(APP_DATA_ROOT, 'companion'))
+app.include_router(make_companion_router(companion_runtime, require_api_token))
 
 
 @app.get("/")
@@ -424,6 +469,7 @@ class CommandRequest(BaseModel):
     # on, a T2/T3 request first returns execution="PendingConfirmation" with a
     # confirm_token; resend the same prompt with that token to proceed.
     confirm_token: str | None = None
+    session_id: str | None = None
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 3. REST Endpoint: Command Processing
@@ -434,7 +480,9 @@ async def handle_command(req: CommandRequest, request: Request):
     """// REST Execution Endpoint (Legacy Interface) — requires bearer token, rate-limited"""
     try:
         from capabilities.system.api_wrapper import process_command
-        result = await process_command(req.prompt, confirm_token=req.confirm_token)
+        session_id = req.session_id or secrets.token_urlsafe(24)
+        result = await process_command(req.prompt, confirm_token=req.confirm_token, owner=session_id)
+        result['session_id'] = session_id
         return result
     except Exception as e:
         return {"input": req.prompt, "steps": [], "validation": "Error", "execution": "Error", "response": str(e)}
@@ -473,6 +521,18 @@ def _read_last_10_logs():
             data = json.load(f)
             return data[-10:] if data else []
     except Exception: return []
+
+
+@app.get("/api/tasks/{watch_id}/output", dependencies=[Depends(require_api_token)])
+@limiter.limit("60/minute")
+async def get_task_output_endpoint(watch_id: str, request: Request, offset: int = 0, limit: int = 8192):
+    from agentic_core.process_supervisor import get_task_output
+    if offset < 0 or not 1 <= limit <= 65536:
+        raise HTTPException(status_code=400, detail="Invalid output range")
+    result = await asyncio.to_thread(get_task_output, watch_id, offset=offset, limit=limit)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Output not available for this task")
+    return result
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 4. WebSocket Endpoints (Telemetry, Agent, Voice)
@@ -542,7 +602,8 @@ async def websocket_telemetry(websocket: WebSocket):
                     "hardware": hardware,
                     "environment": environment,
                     "governance": dynamic_config,
-                    "system": system_stats
+                    "system": system_stats,
+                    "learning": __import__('agentic_core.learning.service', fromlist=['status']).status()
                 })
             else:
                 break
@@ -604,6 +665,8 @@ async def finalize_mission(data: dict | str, websocket: WebSocket, cancel_event:
         speech_text = data.get("speech_response", final_text)
 
     # 2. Emit Standardized WebSocket Response
+    from interfaces.voice.metrics import emit
+    emit('response_ready', text=final_text)
     await safe_send_json(websocket, {
         "type": "final_response",
         "message": final_text,
@@ -620,22 +683,77 @@ async def finalize_mission(data: dict | str, websocket: WebSocket, cancel_event:
         state_manager.update_state(is_listening=True)
         await safe_send_json(websocket, {"type": "speech_start"})
         await asyncio.to_thread(speak, speech_text, 1.0, cancel_event, "HQ")
+        emit('playback_finished', text=speech_text)
         await safe_send_json(websocket, {"type": "speech_end"})
 
+_CLOCK_QUESTIONS = (
+    ((r"(?:what(?:['’]s| is) the (?:current )?time(?: now)?|what time(?: is it)?(?: now)?|"
+      r"(?:please )?tell me the (?:current )?time|(?:the )?current time|time)[?.!]*"),
+     "The time is %I:%M %p."),
+    ((r"(?:what(?:['’]s| is) the date(?: today)?|whats the date|current date|tell me the date|"
+      r"tell me today['’]s date|date)[?.!]*"),
+     "Today's date is %B %d, %Y."),
+    (r"(?:what day is it|what is the day|what day of the week is it|today|day)[?.!]*",
+     "Today is %A."),
+)
+
+# Approvals waiting on each agent connection (token -> original prompt), and the
+# identity that binds a saved plan to the connection that asked for it.
+_pending_approvals: dict = {}
+_ws_owners: dict = {}
+
+
+def clock_answer(prompt: str) -> str | None:
+    """Answer only when every clause is a clock question; never drop another request."""
+    answers = []
+    for clause in re.split(r"\s+(?:and(?: then)?|then)\s+", prompt.lower().strip()):
+        for pattern, template in _CLOCK_QUESTIONS:
+            if re.fullmatch(pattern, clause.strip()):
+                answers.append(datetime.now(UTC).astimezone().strftime(template))
+                break
+        else:
+            return None
+    return " ".join(answers)
+
+
+def _discard_approvals(websocket: WebSocket) -> None:
+    from agentic_core.confirmation import pending_confirmations
+    _pending_approvals.pop(websocket, None)
+    if websocket in _ws_owners:
+        pending_confirmations.discard(_ws_owners[websocket])
+
+
 async def execute_agent_task(prompt: str, websocket: WebSocket, cancel_event: asyncio.Event,
-                             confirm_token: str | None = None):
+                             confirm_token: str | None = None, *, voice_trace_id: str | None = None):
     """Use the same policy, confirmation and observation pipeline as the REST API."""
+    from interfaces.voice.metrics import emit, trace_id
+    trace_id.set(voice_trace_id)
+    if voice_trace_id:
+        emit('task_started', text=prompt)
     if cancel_event.is_set():
         return
+
+    if confirm_token is None:
+        # Cited answers from reviewed research, and the clock. Neither reaches the
+        # planner, so retrieved web text can never turn into an action.
+        from agentic_core.learning.service import learned_answer
+        direct = await asyncio.to_thread(learned_answer, prompt.strip()) or clock_answer(prompt)
+        if direct is not None:
+            await finalize_mission(direct, websocket, cancel_event)
+            return
+
     from capabilities.system.api_wrapper import process_command
     await safe_send_json(websocket, {"type": "execution_step", "message": "Validating request", "stage": "governance"})
-    result = await process_command(prompt, confirm_token=confirm_token, cancel_event=cancel_event)
+    owner = {"owner": _ws_owners[websocket]} if websocket in _ws_owners else {}
+    result = await process_command(prompt, confirm_token=confirm_token, cancel_event=cancel_event, **owner)
     if cancel_event.is_set():
         return
     if result.get("execution") == "PendingConfirmation":
+        _pending_approvals[websocket] = {result["confirm_token"]: prompt}
         await safe_send_json(websocket, {
             "type": "confirmation_required", "message": result.get("response", ""),
-            "prompt": prompt, "confirm_token": result["confirm_token"],
+            "prompt": prompt, "command": prompt, "tier": result.get("capability_tier"),
+            "confirm_token": result["confirm_token"],
         })
         return
     success = result.get("execution") == "Success"
@@ -655,7 +773,9 @@ async def websocket_agent(websocket: WebSocket):
     """// Full-Duplex Agent Brain Pipeline (v9.0 Hybrid)"""
     if not await authenticate_websocket(websocket):
         return
-    active_agent_clients[websocket] = time.time()
+    active_agent_clients[websocket] = time.time()  # Voice goes to the newest connection.
+    _ws_owners[websocket] = secrets.token_urlsafe(16)
+    voice_requests: list[float] = []
     try:
         while True:
             raw = await websocket.receive_text()
@@ -663,11 +783,69 @@ async def websocket_agent(websocket: WebSocket):
                 msg = json.loads(raw)
                 
                 if msg.get("type") == "interrupt":
+                    _discard_approvals(websocket)
                     await task_manager.interrupt_current()
                     conversation_manager.end_session()
                     await safe_send_json(websocket, {"type": "interrupted", "message": "Stopped."})
                     continue
-                    
+
+                if msg.get('type') == 'voice_capture_start':
+                    from agentic_core.learning.service import voice_activity
+                    voice_activity(35)
+                    from interfaces.voice.stt_service import suspend_for_manual_capture
+                    suspend_for_manual_capture()
+                    continue
+
+                if msg.get('type') == 'voice_transcribe':
+                    from agentic_core.learning.service import voice_activity
+                    voice_activity(35)
+                    # Recognition never submits a task: the user reviews the text first.
+                    import base64
+                    import binascii
+
+                    from interfaces.voice.recognition import MAX_PCM_BYTES, recognize_google, recognize_local
+                    encoded = msg.get('audio', '')
+                    provider = msg.get('provider', 'local')
+                    request_id = msg.get('request_id')
+                    request_id = request_id if isinstance(request_id, str) and len(request_id) <= 64 else None
+                    try:
+                        now = time.monotonic()
+                        voice_requests[:] = [stamp for stamp in voice_requests if now - stamp < 60]
+                        if len(voice_requests) >= 6:
+                            raise PermissionError('Voice request rate exceeded')
+                        voice_requests.append(now)
+                        if not isinstance(encoded, str) or len(encoded) > (MAX_PCM_BYTES * 4 // 3 + 4):
+                            raise ValueError('Audio clip too large')
+                        if provider not in ('local', 'google'):
+                            raise ValueError('Unsupported voice provider')
+                        pcm = base64.b64decode(encoded, validate=True)
+                        if provider == 'google':
+                            result = await asyncio.to_thread(recognize_google, pcm, msg.get('sample_rate', 16000),
+                                                             consent=msg.get('consent') is True)
+                        else:
+                            result = await asyncio.to_thread(recognize_local, pcm, msg.get('sample_rate', 16000))
+                        await safe_send_json(websocket, {'type': 'voice_transcript', 'request_id': request_id, **result})
+                    except (ValueError, binascii.Error, PermissionError, RuntimeError):
+                        await safe_send_json(websocket, {'type': 'voice_transcript', 'text': '', 'request_id': request_id,
+                            'provider': provider, 'error': 'Recognition unavailable or request refused. Check consent, audio format and provider configuration.'})
+                    continue
+
+                if msg.get("type") in ("confirm", "deny_confirmation"):
+                    if msg["type"] == "deny_confirmation":
+                        _discard_approvals(websocket)
+                        await safe_send_json(websocket, {"type": "confirmation_cancelled", "message": "Action cancelled."})
+                        continue
+                    token = msg.get("confirm_token")
+                    original = (_pending_approvals.get(websocket, {}).pop(token, None)
+                                if isinstance(token, str) else None)
+                    if original is None:
+                        await safe_send_json(websocket, {"type": "error", "message":
+                            "Confirmation invalid or expired; request the action again."})
+                        continue
+                    await task_manager.submit_task(original, websocket,
+                                                   partial(execute_agent_task, confirm_token=token))
+                    continue
+
             except json.JSONDecodeError: continue
             
             prompt = msg.get("text", msg.get("prompt", "")).strip()
@@ -692,6 +870,8 @@ async def websocket_agent(websocket: WebSocket):
     except Exception as e:
         print(f"[RELIABILITY ERROR] Agent Loop Fault: {e}")
     finally:
+        _discard_approvals(websocket)
+        _ws_owners.pop(websocket, None)
         await task_manager.cancel_tasks_for_websocket(websocket)
         active_agent_clients.pop(websocket, None)
         try:

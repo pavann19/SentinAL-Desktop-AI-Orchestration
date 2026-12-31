@@ -39,6 +39,7 @@ import json
 import os
 import queue
 import threading
+import time
 from collections import deque
 from typing import ClassVar
 
@@ -76,7 +77,6 @@ TARGET_SR        = 16000          # Deepgram wants 16kHz linear16
 INTERRUPT_WORDS  = {"stop", "cancel", "wait", "pause", "halt"}
 
 # Dead-device watchdog — extended from 120 → 300 frames to survive quiet rooms
-DEAD_DEVICE_FRAMES = 300          # ~10s of all-zeros before declaring device dead
 
 # ── VAD thresholds (Google Assistant style) ───────────────────────────────────
 # Google Assistant uses ~6x the noise floor as the speech onset threshold
@@ -111,6 +111,13 @@ def stop_listening():
             _stt_instance.stop()
 
 
+def suspend_for_manual_capture():
+    """Prevent the hands-free path from executing a simultaneously recorded clip."""
+    with _stt_lock:
+        if _stt_instance:
+            _stt_instance._manual_until = time.monotonic() + 30
+
+
 # ── Device Selector ───────────────────────────────────────────────────────────
 class DeviceSelector:
     """
@@ -138,18 +145,49 @@ class DeviceSelector:
             name_lower = dev['name'].lower()
             if any(kw in name_lower for kw in self.BLACKLIST_KEYWORDS):
                 continue
-            candidates.append({'idx': idx, 'name': dev['name'],
+            candidates.append({'idx': idx, 'name': dev['name'], 'api': dev.get('hostapi'),
                                 'sr': int(dev['default_samplerate']),
                                 'ch': min(dev['max_input_channels'], 2)})
 
-        print(f"[DeviceSelector] Probing {len(candidates)} input devices...")
+        # WDM-KS entries talk to the driver directly, bypassing Windows audio. A Bluetooth
+        # headset can measure loud there and still not deliver speech, so use them only
+        # when nothing else exists.
+        try:
+            direct = {i for i, api in enumerate(sd.query_hostapis()) if 'WDM-KS' in api['name']}
+        except Exception:
+            direct = set()
+        candidates = [c for c in candidates if c['api'] not in direct] or candidates
+
+        preferred = os.getenv("SENTINAL_INPUT_DEVICE", "").strip().casefold()
+        try:
+            default_idx = int(sd.default.device[0])
+        except (TypeError, ValueError, IndexError):
+            default_idx = -1
+        candidates.sort(key=lambda c: (
+            0 if preferred and (preferred == str(c['idx']) or preferred in c['name'].casefold())
+            else 1 if c['idx'] == default_idx else 2
+        ))
+        print(f"[DeviceSelector] Probing up to {len(candidates)} input devices...")
         scored = []
+        preferred_matches = [c for c in candidates if preferred and (
+            preferred == str(c['idx']) or preferred in c['name'].casefold())]
         for c in candidates:
             rms = self._probe_rms(c['idx'], c['sr'])
             c['rms'] = rms
             status = "ALIVE" if rms > 1.0 else "SILENT"
             print(f"  [{c['idx']:2d}] {c['name'][:50]:<50} | RMS={rms:7.1f} | {status}")
             scored.append(c)
+            is_preferred = preferred and (preferred == str(c['idx']) or preferred in c['name'].casefold())
+            if is_preferred:
+                # PortAudio exposes duplicate endpoints for one Bluetooth
+                # device. Compare the whole preferred group, not its first
+                # barely-nonzero endpoint.
+                if len(scored) == len(preferred_matches):
+                    group = sorted(scored, key=lambda item: item['rms'], reverse=True)
+                    if group[0]['rms'] > 1.0:
+                        return group
+            elif rms > 1.0 and c['idx'] == default_idx:
+                return [c]
 
         scored.sort(key=lambda x: x['rms'], reverse=True)
         return scored
@@ -320,7 +358,13 @@ class STTService:
         self._running       = False
         self._loop          = None
         self._thread        = None
-        self._audio_q       = queue.Queue()
+        self._audio_q       = queue.Queue(maxsize=256)
+        self._provider      = os.getenv('STT_PROVIDER', 'local').lower()
+        if self._provider not in ('local', 'deepgram'):
+            self._provider = 'local'
+        self._local_pcm = []
+        self._local_task = None
+        self._manual_until = 0.0
         self._activated     = False
 
         self._callback           = None
@@ -354,6 +398,10 @@ class STTService:
     def _initialize_engines(self):
         self.picovoice_key = os.getenv("PICOVOICE_ACCESS_KEY")
         self.deepgram_key  = os.getenv("DEEPGRAM_API_KEY")
+
+        if self._provider == 'local':
+            print('[STT] Local-only recognition selected; no microphone audio sent to cloud.')
+            return
 
         # ── Porcupine Hardware Wake Word ──────────────────────────────────────
         if not self.picovoice_key:
@@ -464,10 +512,18 @@ class STTService:
 
             # Phase 3: Main listening stream
             def mic_callback(indata, frames, time_info, status):
-                session_active = state_manager.get_snapshot().get("session_active", False)
-                if self._task_manager.current_task_id and not session_active:
-                    return
-                self._audio_q.put(indata[:, 0].copy())
+                # Keep draining audio even while commands run. The scanning
+                # gate below prevents activation; dropping callbacks here makes
+                # a busy task indistinguishable from disconnected hardware.
+                try:
+                    self._audio_q.put_nowait(indata[:, 0].copy())
+                except queue.Full:
+                    # Discard stale audio instead of blocking the real-time callback.
+                    try:
+                        self._audio_q.get_nowait()
+                    except queue.Empty:
+                        pass
+                    self._audio_q.put_nowait(indata[:, 0].copy())
 
             try:
                 with sd.InputStream(
@@ -475,15 +531,15 @@ class STTService:
                     dtype='float32', device=dev_idx, callback=mic_callback
                 ):
                     print(f"[STT] Live on '{dev_name}' | sr={dev_sr} | VAD floor={self._vad.noise_floor:.1f}")
-                    silent_streak = 0
 
                     while self._running:
                         try:
                             chunk = await self._loop.run_in_executor(
-                                None, lambda: self._audio_q.get(timeout=0.3)
+                                None, lambda: self._audio_q.get(timeout=5.0)
                             )
                         except queue.Empty:
-                            continue
+                            print(f"[STT] No audio frames from '{dev_name}' for 5s. Reopening microphone...")
+                            break
 
                         # ── V4.0 FIX #3 & #4: Resample FIRST, THEN convert & buffer ──
                         # This ensures pre-roll contains correct-rate int16 audio.
@@ -492,18 +548,15 @@ class STTService:
 
                         # Now convert to int16 (for Deepgram)
                         pcm = (chunk * 32767).astype(np.int16)
+                        if time.monotonic() < self._manual_until:
+                            self._pre_roll.clear()
+                            self._local_pcm = []
+                            self._activated = False
+                            continue
 
-                        # ── Disfluency filter on raw RMS (micro-noise gate) ──────────
-                        raw_rms = float(np.sqrt(np.mean(pcm.astype(np.float64) ** 2)))
-
-                        # Dead-device watchdog (V4.0 FIX #5: extended to 300 frames)
-                        if raw_rms == 0.0:
-                            silent_streak += 1
-                            if silent_streak > DEAD_DEVICE_FRAMES:
-                                print(f"[STT] Device '{dev_name}' went dead. Re-scoring hardware...")
-                                break
-                        else:
-                            silent_streak = 0
+                        # Digital silence is valid audio, especially on Bluetooth
+                        # inputs. Missing callbacks above or stream errors below
+                        # trigger recovery; zero samples alone do not prove loss.
 
                         is_speech = self._vad.is_speech(chunk)
 
@@ -528,8 +581,26 @@ class STTService:
                                 self._speech_count  = 0
                                 self._silence_count = 0
                                 self._session_valid = False
-                                await self._start_deepgram_session()
+                                if self._provider == 'local':
+                                    self._local_pcm = list(self._pre_roll)
+                                else:
+                                    await self._start_deepgram_session()
                         else:
+                            if self._provider == 'local':
+                                self._local_pcm.append(pcm.tobytes())
+                                self._silence_count = self._silence_count + 1 if self._vad.is_silence(chunk) else 0
+                                silence_seconds = self._silence_count * frame_len / dev_sr
+                                pcm_bytes = sum(map(len, self._local_pcm))
+                                if silence_seconds >= 0.8 or pcm_bytes >= TARGET_SR * 2 * 14:
+                                    segment = b''.join(self._local_pcm)
+                                    self._local_pcm = []
+                                    self._activated = False
+                                    self._pre_roll.clear()
+                                    if self._local_task is None or self._local_task.done():
+                                        self._local_task = asyncio.create_task(self._decode_local_segment(segment))
+                                    else:
+                                        print('[STT] Recognition busy; please repeat after the response.')
+                                continue
                             # ── CAPTURING MODE ─────────────────────────────────────
                             should_close = False
                             conn_to_close = None
@@ -542,7 +613,10 @@ class STTService:
                                 else:
                                     self._silence_count = 0
 
-                                if self._silence_count >= VAD_SILENCE_WIN:
+                                # Count source-rate frames in seconds. At 44.1/
+                                # 48 kHz, 100 x 512-frame callbacks are only
+                                # about one second, not the intended ~3.2s.
+                                if self._silence_count >= self._silence_frame_limit(dev_sr, frame_len):
                                     print(f"[STT] End of speech (silence={self._silence_count}). Closing.")
                                     conn_to_close = self._dg_connection
                                     self._dg_connection = None
@@ -558,16 +632,28 @@ class STTService:
                 if not self._is_shutting_down:
                     print(f"[STT] Stream fault on '{dev_name}': {e}. Re-selecting device...")
 
+            # A stopped Bluetooth/USB input can stop callbacks entirely rather
+            # than producing zero samples. Retire its socket before reselecting.
+            await self._close_deepgram_session()
+
             if not self._running:
                 break
             await asyncio.sleep(1.5)
 
         # Cleanup
+        if self._local_task and not self._local_task.done():
+            self._local_task.cancel()
+        self._local_pcm = []
         self._activated = False
         async with self._dg_lock:
             self._dg_connection = None
 
     # ── Anti-Aliased Resampling ───────────────────────────────────────────────
+    @staticmethod
+    def _silence_frame_limit(source_rate: int, frame_length: int) -> int:
+        import math
+        return math.ceil(3.2 * source_rate / frame_length)
+
     @staticmethod
     def _resample(chunk: np.ndarray, src_sr: int, tgt_sr: int) -> np.ndarray:
         """
@@ -597,7 +683,19 @@ class STTService:
             return np.interp(x_new, x_old, chunk).astype(np.float32)
 
     # ── Deepgram Session Management ───────────────────────────────────────────
+    async def _decode_local_segment(self, pcm):
+        from interfaces.voice.recognition import recognize_local
+        try:
+            result = await asyncio.to_thread(recognize_local, pcm, TARGET_SR)
+            if self._running and result['text']:
+                await self._process_transcript(result['text'])
+        except Exception:
+            # Do not expose audio/transcripts/credentials or silently switch cloud.
+            print('[STT] Local recognition failed; use manual voice input or repeat.')
+
     async def _start_deepgram_session(self):
+        if getattr(self, '_provider', 'deepgram') == 'local':
+            return
         self.deepgram_key = os.getenv("DEEPGRAM_API_KEY")
         if not self.deepgram_key:
             # Try offline fallback
@@ -613,7 +711,9 @@ class STTService:
             "wss://api.deepgram.com/v1/listen"
             "?model=nova-2"
             "&smart_format=true"
-            "&endpointing=300"
+            "&endpointing=1000"
+            "&interim_results=true&utterance_end_ms=1500"
+            "&keywords=Jarvis:2"
             "&encoding=linear16"
             f"&sample_rate={TARGET_SR}"
         )
@@ -632,7 +732,7 @@ class STTService:
                     if self._dg_connection:
                         await self._dg_connection.send(pre_chunk)
 
-            self._loop.create_task(self._listen_deepgram_results())
+            self._loop.create_task(self._listen_deepgram_results(conn))
 
         except Exception as e:
             print(f"[STT] Deepgram Connection Error: {e}")
@@ -682,32 +782,56 @@ class STTService:
                 )
                 transcript = " ".join(seg.text for seg in segments).strip()
                 if transcript:
-                    print(f"[STT][Whisper] Transcript: '{transcript}'")
+                    print('[STT][Whisper] Transcript ready.')
                     await self._process_transcript(transcript)
             except Exception as e:
                 print(f"[STT][Whisper] Transcription error: {e}")
 
         self._activated = False
 
-    async def _listen_deepgram_results(self):
-        if not self._dg_connection:
+    async def _listen_deepgram_results(self, conn=None):
+        # Pin the listener to its own socket: an old listener must not consume
+        # or clear a replacement session. Final segments are not full commands.
+        conn = conn if conn is not None else self._dg_connection
+        if not conn:
             return
-
+        segments = []
         try:
-            async for message in self._dg_connection:
-                data = json.loads(message)
+            async for message in conn:
+                try:
+                    data = json.loads(message)
+                except (json.JSONDecodeError, TypeError):
+                    print("[STT] Ignoring malformed transcription packet.")
+                    continue
+                if not isinstance(data, dict):
+                    continue
                 channel = data.get("channel", {})
-                alternatives = channel.get("alternatives", [{}])
-                transcript   = alternatives[0].get("transcript", "").strip()
+                # UtteranceEnd uses a channel-index list, unlike Results,
+                # whose channel field contains transcript alternatives.
+                if not isinstance(channel, dict):
+                    channel = {}
+                alternatives = channel.get("alternatives") or [{}]
+                if not isinstance(alternatives, list) or not isinstance(alternatives[0], dict):
+                    continue
+                transcript = alternatives[0].get("transcript", "")
+                if not isinstance(transcript, str):
+                    continue
+                transcript = transcript.strip()
                 is_final     = data.get("is_final", False)
 
-                if not (is_final and transcript):
+                if is_final and transcript:
+                    segments.append(transcript)
+                if not (data.get("speech_final") or data.get("type") == "UtteranceEnd"):
+                    continue
+                transcript = " ".join(segments).strip()
+                segments.clear()
+                if not transcript:
                     continue
 
                 # Disfluency filter: reject single-word filler utterances
-                words = transcript.lower().split()
+                words = transcript.lower().strip(".,!?").split()
                 if len(words) == 1 and words[0] in DISFLUENCY_WORDS:
-                    print(f"[STT] Disfluency rejected: '{transcript}'")
+                    print('[STT] Disfluency rejected.')
                     continue
 
                 await self._process_transcript(transcript)
@@ -717,29 +841,42 @@ class STTService:
         except Exception as e:
             if not self._is_shutting_down:
                 print(f"[STT] Deepgram listener fault: {e}")
-            self._activated = False
-            self._dg_connection = None
+        finally:
+            # Drop unfinished fragments on disconnect instead of executing a
+            # potentially truncated command. Leave newer sessions untouched.
+            if self._dg_connection is conn:
+                self._activated = False
+                self._dg_connection = None
 
     async def _process_transcript(self, transcript: str):
         """
         Shared transcript processing — used by both Deepgram and Whisper paths.
         Runs WakeIntelligence, manages session state, and dispatches commands.
         """
+        if time.monotonic() < getattr(self, '_manual_until', 0):
+            return
         from interfaces.ui_bridge.conversation_manager import conversation_manager
+        from interfaces.voice.playback_state import is_recent_echo
         from interfaces.voice.wake_intelligence import wake_intelligence
+
+        if is_recent_echo(transcript):
+            print("[STT] Suppressed exact playback echo.")
+            return
 
         session_active = conversation_manager.is_session_valid()
 
-        if session_active or self._session_valid:
+        if session_active:
             decision = wake_intelligence.process(transcript, hardware_fired=False)
             if decision.is_interrupt:
-                print(f"[WIL] Interrupt in session: '{transcript}'")
+                print('[WIL] Interrupt in session.')
                 self._dispatch_interrupt(transcript)
                 await self._close_deepgram_session()
                 return
-            print(f"[WIL] Session command: '{transcript}'")
+            command = decision.clean_command if decision.is_wake else transcript
             conversation_manager.update_interaction()
-            self._dispatch(transcript)
+            if command:
+                print('[WIL] Session command ready.')
+                self._dispatch(command)
         else:
             decision = wake_intelligence.process(transcript, hardware_fired=False)
 
@@ -749,7 +886,7 @@ class STTService:
                 return
 
             if not decision.is_wake:
-                print(f"[WIL] REJECTED (method={decision.method}): '{transcript}'")
+                print(f'[WIL] REJECTED (method={decision.method}).')
                 await self._close_deepgram_session()
                 return
 
@@ -763,7 +900,7 @@ class STTService:
                 self._wake_callback()
 
             if decision.is_embedded and decision.clean_command:
-                print(f"[WIL] Embedded command: '{decision.clean_command}'")
+                print('[WIL] Embedded command ready.')
                 self._dispatch(decision.clean_command)
 
         # ── Fix 1.5: SESSION KEEP-ALIVE ──

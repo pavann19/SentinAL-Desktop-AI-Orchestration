@@ -194,44 +194,23 @@ class WakeIntelligenceEngine:
 
     # ── Command Extraction ────────────────────────────────────────────────────
 
-    def _extract_command(self, normalized: str) -> str | None:
+    def _extract_command(self, transcript: str) -> str | None:
         """
-        Strips the wake phrase from the transcript, handles multi-wake collisions,
-        and aggressively cleans connective phrasing.
+        Strip the wake phrase while preserving the original command payload.
         """
-        cmd = None
-        
-        # 1. Try embedded pattern first (handles 'Okay Jarvis, open chrome')
-        m = self._embedded_regex.match(normalized)
-        if m:
-            cmd = m.group(1).strip()
-        else:
-            # 2. Iterate and split on first phonetic hit
-            words = normalized.split()
-            for i, word in enumerate(words):
-                matched, _ = self._fuzzy_word_match(word, i)
-                if matched and i < 4:  # Allow up to 4th word just in case
-                    remainder = " ".join(words[i+1:]).strip()
-                    if remainder:
-                        cmd = remainder
-                    break
-
-        if cmd:
-            # 3. Multi-Wake Collision Cleanup
-            # If the user says "Jarvis hey Jarvis do this", strip subsequent aliases
-            aliases_pattern = r"\b(?:" + r"|".join(re.escape(a) for a in PHONETIC_ALIASES) + r")\b"
-            cmd = re.sub(aliases_pattern, "", cmd, flags=re.IGNORECASE)
-
-            # 4. Strip aggressive connectors & residual punctuation
-            cmd = re.sub(r"^(?:hey|okay|ok|can you|could you|please|would you|i need|just|tell me to|tell|ask)\s+", "", cmd).strip()
-            cmd = re.sub(r"^[,.\s]+", "", cmd).strip()
-            
-            if cmd and len(cmd) >= MIN_COMMAND_CHARS:
-                return cmd
-
+        # Locate the wake token, but slice the ORIGINAL command payload.
+        tokens = list(re.finditer(r"\w+", transcript))
+        for i, token in enumerate(tokens[:4]):
+            matched, confidence = self._fuzzy_word_match(token.group().lower(), i)
+            if not matched or confidence < 0.70:
+                continue
+            cmd = transcript[token.end():].lstrip(",.!? \t")
+            cmd = re.sub(r"^(?:can you|could you|would you|please|kindly|just)\s+", "", cmd, flags=re.IGNORECASE)
+            repeated = re.match(r"^(?:hey\s+)?jarvis\b[,.!?:\s]*", cmd, re.IGNORECASE)
+            if repeated:
+                cmd = cmd[repeated.end():]
+            return cmd if len(cmd) >= MIN_COMMAND_CHARS else None
         return None
-
-    # ── Main Processing Pipeline ──────────────────────────────────────────────
 
     def process(self, transcript: str, hardware_fired: bool = False) -> WakeDecision:
         """
@@ -251,7 +230,7 @@ class WakeIntelligenceEngine:
             notes.append("hardware_gate_passed")
             # Even with hardware gate, still strip wake phrase for command extraction
             normalized = self._normalize(transcript)
-            clean_cmd = self._extract_command(normalized)
+            clean_cmd = self._extract_command(transcript)
             is_interrupt = bool(
                 clean_cmd and any(w in clean_cmd.lower().split() for w in INTERRUPT_WORDS)
             )
@@ -289,7 +268,7 @@ class WakeIntelligenceEngine:
         # ── Stage 3: Exact Match ─────────────────────────────────────────────
         if self._exact_regex.search(normalized):
             notes.append("exact_match")
-            clean_cmd = self._extract_command(normalized)
+            clean_cmd = self._extract_command(transcript)
             return WakeDecision(
                 is_wake=True,
                 confidence=0.97,
@@ -311,7 +290,7 @@ class WakeIntelligenceEngine:
                     notes.append(f"phonetic_rejected:'{word}' conf={conf}<0.70")
                     continue
                 notes.append(f"phonetic_match:'{word}' conf={conf}")
-                clean_cmd = self._extract_command(normalized)
+                clean_cmd = self._extract_command(transcript)
                 return WakeDecision(
                     is_wake=True,
                     confidence=conf,

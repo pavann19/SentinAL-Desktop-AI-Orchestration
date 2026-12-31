@@ -6,11 +6,11 @@ Validation, capability derivation and dispatch checks remain enabled.
 from agentic_core.execution_authority import ExecutionAuthority, action_fingerprint, execution_scope
 
 
-def execute_confirmed_pipeline(steps, cancel_event=None):
+def execute_confirmed_pipeline(steps, cancel_event=None, **options):
     from agentic_core.executor import execute_pipeline
     authority = ExecutionAuthority(autonomous=False, confirmed_actions=frozenset(action_fingerprint(s) for s in steps))
     with execution_scope(authority):
-        return execute_pipeline(steps, cancel_event)
+        return execute_pipeline(steps, cancel_event, **options)
 
 
 def execute_confirmed_graph(graph, cancel_event=None, budget=None):

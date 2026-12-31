@@ -1,10 +1,25 @@
-# SentinAL — Secure AI Desktop Orchestration
+# SentinAL — Supervised Windows Agent Runtime
 
 [![SentinAL CI](https://github.com/pavann19/SentinAL-Desktop-AI-Orchestration/actions/workflows/ci.yml/badge.svg)](https://github.com/pavann19/SentinAL-Desktop-AI-Orchestration/actions/workflows/ci.yml)
 
 SentinAL is a supervised Windows desktop voice and text agent. It separates model-assisted interpretation from deterministic action validation and checks supported postconditions against operating-system state.
 
 **Status: B.Tech final-year project and research prototype.** The published results below describe identified evaluations, not unattended reliability or production deployment.
+
+## Desktop app
+
+The desktop app starts `main.py` and opens the console. It listens from launch: say
+"Jarvis", then your command.
+
+## Companion app
+
+Set `SENTINAL_APP=companion` before starting the desktop app to open a companion interface
+backed by `companion_server.py` instead. It never listens on its own. It has reviewed
+plans, durable tasks, per-step records, output checks and recovery after a crash. See
+the [companion guide](docs/COMPANION.md) and the
+[execution contract and fault demo](docs/EXECUTION_RUNTIME.md). It is a local
+candidate: long-duration runs, live model quality and physical voice checks are pending.
+Listed and common apps open at once; checks and hosted-model requests wait for approval.
 
 ## Architecture
 
@@ -116,3 +131,21 @@ historical-record/  Preserved earlier thesis material
 ## License
 
 [MIT](LICENSE) © 2026 Gannoju Pavan Kumar
+# Voice quality and privacy update (2026-10-20)
+
+Voice recognition defaults to local `small.en`. Run
+`venv\Scripts\python.exe scripts/prepare_voice_model.py` before first use.
+After UI boot, **Voice input · local first** provides bounded recording,
+transcript review and an explicit per-clip Google retry. Google requires local
+ADC credentials, `SENTINAL_GOOGLE_PROJECT` and
+`SENTINAL_GOOGLE_STT_ENABLED=true`; credentials never belong in the frontend.
+
+Measured field accuracy targets are **not yet established**.
+
+## Continuous local learning
+
+The **Learning · local only** panel adds cited public-source research and
+human-reviewed code proposals. It runs only while Windows is awake and idle,
+uses installed Ollama models without paid/cloud inference, and requires approval
+before activating an exact tested patch.
+Seven-day reliability and first-pass field speech WER remain unverified.
