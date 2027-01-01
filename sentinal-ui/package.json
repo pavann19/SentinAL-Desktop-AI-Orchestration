@@ -15,6 +15,7 @@
     "electron:build": "vite build && electron-builder",
     "electron:build:companion": "vite build && electron-builder --config electron-builder.companion.cjs",
     "electron:start": "electron .",
+    "app": "electron . --built",
     "test": "node --test tests/*.test.cjs"
   },
   "dependencies": {

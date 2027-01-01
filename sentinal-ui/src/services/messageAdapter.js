@@ -68,8 +68,8 @@ export function adaptAgentMessage(payload) {
       taskAction = 'fail';
     } else {
       systemState = STAGE_TO_STATE[stage] || 'processing';
-      // First perception step = start of a new task
-      if (stage === 'perception') {
+      // Voice tasks begin at perception, typed ones at governance.
+      if (stage === 'perception' || stage === 'governance') {
         taskAction = 'start';
       }
     }
@@ -80,12 +80,12 @@ export function adaptAgentMessage(payload) {
     taskAction = 'complete';
     isFinalResponse = true;
     finalMessage = payload.final_response || message;
-    notification = { msg: 'Mission Complete', type: 'success' };
+    notification = payload.card ? null : { msg: message.slice(0, 200) || 'Mission Complete', type: 'success' };
   }
 
   if (type === 'error' || type === 'interrupted' || type === 'system_overload') {
     const isCritical = message.startsWith('Security Block:');
-    let errorMsg = 'Command Error';
+    let errorMsg = message ? message.slice(0, 160) : 'Command Error';
     if (type === 'interrupted') errorMsg = 'Mission Interrupted';
     if (type === 'system_overload') errorMsg = 'System Capacity Exceeded';
     if (isCritical) errorMsg = 'Security Block Active';
@@ -153,7 +153,7 @@ export function adaptTelemetryMessage(payload) {
   const gpu  = hw.gpu_percent !== null && hw.gpu_percent !== undefined ? Math.round(hw.gpu_percent) : null;
   // Use real temperature from backend if available, else fallback safely
   const temp = (env?.temperature !== undefined && env?.temperature !== null) ? env.temperature : 
-               (hw?.temperature !== undefined && hw?.temperature !== null ? hw.temperature : 0);
+               (hw?.temperature !== undefined && hw?.temperature !== null ? hw.temperature : null);
 
   const cpuDelta = Math.abs(cpu - _lastTelemetry.cpu);
   const ramDelta = Math.abs(ram - _lastTelemetry.ram);

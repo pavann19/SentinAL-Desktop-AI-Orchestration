@@ -68,10 +68,23 @@ class TelemetrySocket {
         
         if (payload.type === 'wake' || payload.type === 'wake_ack') {
           useSystemStore.getState().triggerWake();
+          window.electronAPI?.attention?.(false);  // called by voice: show the window if it is hidden
           return;
         }
 
         const store = useSystemStore.getState();
+
+        if (payload.type === 'reminder_due') {
+          const text = payload.message || `Reminder: ${payload.description}`;
+          store.addLog('REMINDER', text, 'success');
+          window.electronAPI?.notify?.('SentinAL', text);
+          requestHome();
+          if (payload.card) store.showResult(payload.card);
+          else store.addNotification(text, 'success', 15000);
+          return;
+        }
+
+        if (payload.ai) store.setAiStatus(payload.ai.wait_minutes ?? null, payload.ai.waiting ?? 0);
 
         // ── 1. Throttled Telemetry Update ──
         const hw = adaptTelemetryMessage(payload);
@@ -166,6 +179,7 @@ class AgentSocket {
           this._authenticated = true;
           useSystemStore.getState().addLog('SYS', 'Authenticated agent connection established.', 'success');
           setWsStatus('agent', 'connected');
+          requestHome();
           return;
         }
         if (payload.type === 'confirmation_required') {
@@ -174,6 +188,11 @@ class AgentSocket {
           store.setSystemState('idle');
           store.clearTask();
           store.requestConfirmation(payload.prompt, payload.confirm_token, payload.message);
+          window.electronAPI?.attention?.(true);
+          return;
+        }
+        if (payload.type === 'home') {
+          useSystemStore.getState().setHome(payload);
           return;
         }
         const adapted = adaptAgentMessage(payload);
@@ -192,8 +211,11 @@ class AgentSocket {
         if (adapted.taskAction === 'start' && this._currentTaskName) {
           store.startTask(this._currentTaskName);
         }
+        if (payload.type === 'execution_step' && payload.stage === 'reasoning') store.addTaskStep(payload.message);
         if (adapted.taskAction === 'complete') {
           store.completeTask('completed');
+          if (payload.card) store.showResult(payload.card);
+          requestHome();  // a reminder or goal may have changed
         }
         if (adapted.taskAction === 'speech_start') {
           // System state already set to speaking by adapted.systemState
@@ -328,6 +350,22 @@ export function destroySockets() {
 
 export function sendCommand(text, confirmToken = null) {
   return _agentSocket?.sendCommand(text, confirmToken) ?? false;
+}
+
+function sendPlain(message) {
+  const socket = _agentSocket?._ws;
+  if (!_agentSocket?._authenticated || socket?.readyState !== WebSocket.OPEN) return false;
+  socket.send(JSON.stringify(message));
+  return true;
+}
+
+/** Ask for today at a glance; the answer arrives as a 'home' message. */
+export function requestHome() {
+  return sendPlain({ type: 'home' });
+}
+
+export function sendSettings(values) {
+  return sendPlain({ type: 'settings', values });
 }
 
 export function sendInterrupt() {

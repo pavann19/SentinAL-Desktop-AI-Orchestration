@@ -26,9 +26,12 @@ function LegacyConsole() {
       useSystemStore.setState({ wsStatus: { telemetry: 'connecting', agent: 'connecting' } });
       setConnected(true);
     }}>
-      <label>API token <input type="password" value={token} autoComplete="off"
+      <label>API token <input type="password" value={token} autoComplete="off" autoFocus
+        style={{ margin: '0 .75rem', padding: '.5rem', width: '24rem', maxWidth: '60vw', color: '#fff',
+          background: '#1c1c1c', border: '1px solid #888', borderRadius: 4 }}
         onChange={(event) => setToken(event.target.value)} required /></label>
-      <button type="submit">Connect</button>
+      <button type="submit" style={{ padding: '.5rem 1rem', color: '#fff', background: '#075b66',
+        border: '1px solid #0cc', borderRadius: 4, cursor: 'pointer' }}>Connect</button>
     </form>
   </main>;
 }
