@@ -105,7 +105,9 @@ def validate_params(intent: str, params: dict) -> tuple[bool, str]:
 
     for name, spec in c.params.items():
         present = name in params and params[name] not in (None, "")
-        if spec.get("required") and not present:
+        # A declared fallback satisfies the requirement: the handler reads it instead.
+        covered = present or params.get(spec.get("fallback")) not in (None, "")
+        if spec.get("required") and not covered:
             return False, f"missing required param '{name}'"
         if not present:
             continue

@@ -7,7 +7,7 @@ import main
 def test_telemetry_reports_seconds_and_no_invented_security_fields(monkeypatch):
     monkeypatch.setattr(main, "SERVER_START_TIME", 100)
     monkeypatch.setattr(main.time, "time", lambda: 160)
-    monkeypatch.setattr(main, "task_manager", SimpleNamespace(current_task_id=None))
+    monkeypatch.setattr(main, "task_manager", SimpleNamespace(current_task_id=None, speaking=False))
     result = main.build_system_telemetry({"cpu_percent": 5, "ram_percent": 30})
     assert result["uptime_seconds"] == 60
     assert result["resource_load"] == "NORMAL"
@@ -19,7 +19,7 @@ def test_telemetry_reports_seconds_and_no_invented_security_fields(monkeypatch):
 
 
 def test_resource_load_and_execution_status_are_independent(monkeypatch):
-    monkeypatch.setattr(main, "task_manager", SimpleNamespace(current_task_id="task"))
+    monkeypatch.setattr(main, "task_manager", SimpleNamespace(current_task_id="task", speaking=False))
     result = main.build_system_telemetry({"cpu_percent": 2, "ram_percent": 99})
     assert result["resource_load"] == "CRITICAL"
     assert result["ai_core_status"] == "EXECUTING"

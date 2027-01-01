@@ -1,0 +1,4 @@
+Monthly budget limits
+Food: 5000
+Travel: 1500
+Study: 1000

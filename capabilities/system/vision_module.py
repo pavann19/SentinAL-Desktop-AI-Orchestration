@@ -5,7 +5,6 @@ import os
 
 import pyautogui
 from langchain_core.messages import HumanMessage
-from langchain_ollama import ChatOllama
 
 # Fix 3.4: Vision model is now configurable via env var
 VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "llama3.2-vision")
@@ -32,6 +31,8 @@ def verify_screen_state(query: str) -> bool:
     """
     try:
         base64_image = take_screenshot_base64()
+        from config.light_imports import chat_ollama
+        ChatOllama = chat_ollama()  # takes many seconds to load, so only when needed
         llm = ChatOllama(model=VISION_MODEL, temperature=0)
 
         prompt = (

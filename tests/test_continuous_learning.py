@@ -79,6 +79,8 @@ def test_recovery_bounded_attempts_and_budget(store):
         db.execute("INSERT INTO runs VALUES('run',?,?,NULL,0)", (job['id'], time.time() - 800))
     store.recover()
     assert store.rows('jobs')[0]['state'] == 'failed'
+    with store.db() as db:  # just after midnight, 800 seconds ago was yesterday
+        db.execute("UPDATE runs SET started=? WHERE id='run'", (time.time(),))
     assert store.usage() == {'jobs': 1, 'seconds': 600.0}
 
 

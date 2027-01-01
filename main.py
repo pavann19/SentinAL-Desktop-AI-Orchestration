@@ -14,11 +14,18 @@ if sys.stderr and hasattr(sys.stderr, 'reconfigure'):
 import os
 import time
 
+# Set before anything imports transformers: only PyTorch is used, and also loading an
+# installed TensorFlow delayed the first command by about a minute.
+os.environ.setdefault("USE_TF", "0")
+os.environ.setdefault("USE_FLAX", "0")
+os.environ.setdefault("TRANSFORMERS_NO_TF", "1")
+
 SERVER_START_TIME = time.time()
 import asyncio
 import importlib
 import json
 import re
+import threading
 
 import psutil
 
@@ -192,6 +199,25 @@ async def lifespan(app: FastAPI):
         from capabilities.system.api_wrapper import process_command
         return await process_command(description, autonomous=True)
 
+    async def _deliver_reminder(msg: dict):
+        """Show it, then say it: the window may be hidden when a reminder is due."""
+        if msg.get("type") == "reminder_due":
+            from capabilities.system.scheduler import spoken_reminder
+            msg = {**msg, "message": spoken_reminder(msg.get("description") or "")}
+        await _broadcast_telemetry(msg)
+        if msg.get("type") == "reminder_due":
+            from interfaces.voice.tts_service import speak
+            await asyncio.to_thread(speak, msg["message"], 1.0, None, "HQ")
+
+    async def _deliver_alert(message: str, aloud: bool, card: dict | None = None):
+        await _broadcast_telemetry({"type": "reminder_due", "message": message, "timestamp": time.time(), "card": card})
+        if aloud and _voice_on():
+            from interfaces.voice.tts_service import speak
+            await asyncio.to_thread(speak, message, 1.0, None, "HQ")
+
+    from agentic_core import proactive
+    proactive.start(_deliver_alert)
+
     try:
         from agentic_core.event_bus import (
             make_event_handler,
@@ -199,7 +225,7 @@ async def lifespan(app: FastAPI):
             stop_event_bus,
         )
         start_event_bus(on_event=make_event_handler(
-            broadcast=_broadcast_telemetry,
+            broadcast=_deliver_reminder,
             run_goal=_run_autonomous_goal,
             autonomous_goals_on=_autonomous_goals_on,
         ))
@@ -208,7 +234,7 @@ async def lifespan(app: FastAPI):
         print(f"[RELIABILITY ERROR] Event bus failed to start: {e}")
         stop_event_bus = None
 
-    def on_stt_wake():
+    def on_stt_wake(has_command=False):
         conversation_manager.start_session()
         wake_text = wake_engine.get_wake_response(state_manager.get_snapshot())
         msg = {"type": "wake_ack", "message": wake_text, "timestamp": time.time()}
@@ -222,9 +248,12 @@ async def lifespan(app: FastAPI):
                         active_telemetry_clients.discard(client)
         if not loop.is_closed():
             asyncio.run_coroutine_threadsafe(_broadcast(), loop)
+            if has_command:
+                return  # the answer is the reply; a greeting would only delay it
             async def _speak_ack():
                 from interfaces.voice.tts_service import speak
-                await asyncio.to_thread(speak, wake_text, 1.15, None, "FAST")
+                if _voice_on():
+                    await asyncio.to_thread(speak, wake_text, 1.15, None, "FAST")
             asyncio.run_coroutine_threadsafe(_speak_ack(), loop)
 
     def on_stt_interrupt(text):
@@ -256,8 +285,7 @@ async def lifespan(app: FastAPI):
         async def _submit():
             if ws and ws.client_state == WebSocketState.CONNECTED:
                 try:
-                    await safe_send_json(ws, {"type": "execution_step", "message": f"Microphone (Raw): {text}", "stage": "perception"})
-                    await asyncio.sleep(0.1) # Small delay for UI
+                    await safe_send_json(ws, {"type": "execution_step", "message": f"Heard: {text}", "stage": "perception"})
                 except Exception:
                     active_agent_clients.discard(ws)
                 
@@ -267,7 +295,7 @@ async def lifespan(app: FastAPI):
                 print(f"[STT] Corrected transcript: {clean_text}")
                 if ws and ws.client_state == WebSocketState.CONNECTED:
                     try:
-                        await safe_send_json(ws, {"type": "execution_step", "message": f"Microphone (Polished): {clean_text}", "stage": "perception"})
+                        await safe_send_json(ws, {"type": "execution_step", "message": f"Understood as: {clean_text}", "stage": "perception"})
                     except Exception:
                         active_agent_clients.pop(ws, None)  # Fix 2.5: dict removal
             
@@ -290,23 +318,52 @@ async def lifespan(app: FastAPI):
                 active_telemetry_clients.discard(ws)
             await asyncio.sleep(5)
 
-    # Load the intent router now, off the event loop, so the first command does not
-    # pay for it.
-    async def _warm_up_router():
-        try:
-            await asyncio.to_thread(importlib.import_module, "agentic_core.router")
-        except Exception as e:
-            print(f"[RELIABILITY] Router warm-up failed; it will load on first use: {e}")
-
-    warm_up = loop.create_task(_warm_up_router())
-
     # Run STT listener in daemon thread
     start_listening(on_transcript=on_stt_transcript, on_wake=on_stt_wake, on_interrupt=on_stt_interrupt)
+
+    warm_up_stopped = threading.Event()
+
+    def _warm_up():
+        """Load what requests would otherwise wait for, one at a time and in the order it is needed.
+
+        Loading two at once makes both slower, and the heavy libraries must come last
+        (config/light_imports.py). It pauses while a request is being answered or spoken."""
+        def ready(name, prepare):
+            started = time.monotonic()
+            try:
+                prepare()
+                if name != "phrase":
+                    print(f"[SRE] {name} ready in {time.monotonic() - started:.1f}s")
+            except Exception as e:
+                print(f"[SRE] {name} not prepared; it will load on first use: {type(e).__name__}")
+
+        from interfaces.voice import recognition, tts_service
+        # The voice needs the processor and the AI connection mostly the disk, so these two do go together:
+        # the first answer needs both.
+        voice = threading.Thread(target=ready, args=("voice", tts_service.warm), daemon=True, name="voice-warm-up")
+        voice.start()
+        from agentic_core import agent, executor  # noqa: F401 (loading it is the point)
+        ready("AI connection", agent.models.prepare)
+        voice.join()
+        phrases = (*_FIXED_PHRASES, *wake_engine.TEMPLATES["standard"])
+        for name, quiet, prepare in (("recognition", 0, recognition.warm), *(("phrase", 1, lambda text=text: tts_service.keep(text)) for text in phrases),
+                                     # About 20 seconds of heavy loading, which would make an answer's voice stutter.
+                                     ("router", 12, lambda: importlib.import_module("agentic_core.router"))):
+            calm = time.monotonic()
+            while (task_manager.current_task_id or time.monotonic() - calm < quiet) and not warm_up_stopped.wait(0.2):
+                if task_manager.current_task_id:
+                    calm = time.monotonic()
+            if warm_up_stopped.is_set():
+                return
+            ready(name, prepare)
+        print("[SRE] Warm-up finished.")
+    threading.Thread(target=_warm_up, daemon=True, name="warm-up").start()
     loop.create_task(_watchdog())
     loop.create_task(conversation_manager.heartbeat())
 
     yield
-    warm_up.cancel()
+    warm_up_stopped.set()
+    await proactive.stop()
     companion_runtime.close()
     await learning_service.stop()
     try:
@@ -603,6 +660,7 @@ async def websocket_telemetry(websocket: WebSocket):
                     "environment": environment,
                     "governance": dynamic_config,
                     "system": system_stats,
+                    "ai": _ai_status(),
                     "learning": __import__('agentic_core.learning.service', fromlist=['status']).status()
                 })
             else:
@@ -616,12 +674,21 @@ async def websocket_telemetry(websocket: WebSocket):
         TELEMETRY_PINGS.pop(websocket, None)
         active_telemetry_clients.discard(websocket)
 
+def _ai_status() -> dict:
+    """Whether the reasoning model can be asked now, as far as its last replies tell."""
+    try:
+        from agentic_core import agent, waiting
+        return {"wait_minutes": agent.models.wait_minutes(), "waiting": len(waiting.load())}
+    except Exception:
+        return {"wait_minutes": None, "waiting": 0}
+
+
 def build_system_telemetry(hardware: dict) -> dict:
     """Measured process uptime and resource load; no availability or threat claim."""
     cpu = hardware["cpu_percent"]
     ram = hardware["ram_percent"]
     load = "CRITICAL" if cpu > 95 or ram > 98 else "HIGH" if cpu > 90 or ram > 90 else "ELEVATED" if cpu > 70 else "NORMAL"
-    core = "EXECUTING" if task_manager.current_task_id else "STRAINED" if cpu > 85 else "IDLE"
+    core = "SPEAKING" if task_manager.speaking else "EXECUTING" if task_manager.current_task_id else "STRAINED" if cpu > 85 else "IDLE"
     return {
         "uptime_seconds": max(0.0, time.time() - SERVER_START_TIME),
         "ai_core_status": core,
@@ -649,7 +716,12 @@ async def safe_send_json(websocket: WebSocket, payload: dict):
             print(f"[RELIABILITY ERROR] [WS SEND ERROR] {type(e).__name__}: {e}")
 
  
-async def finalize_mission(data: dict | str, websocket: WebSocket, cancel_event: asyncio.Event):
+def _voice_on() -> bool:
+    from capabilities.personal import profile
+    return profile.load().get("voice") != "off"
+
+
+async def finalize_mission(data: dict | str, websocket: WebSocket, cancel_event: asyncio.Event, prompt: str = ""):
     """
     CENTRALIZED RESPONSE GUARANTEE LAYER
     Standardizes payload structure and enforces the TTS lifecycle.
@@ -663,6 +735,12 @@ async def finalize_mission(data: dict | str, websocket: WebSocket, cancel_event:
     else:
         final_text = data.get("response", data.get("final_response", ""))
         speech_text = data.get("speech_response", final_text)
+    card = None
+    if speech_text == final_text:
+        # Say the conclusion; the rest is quicker to look at than to listen to.
+        from agentic_core import presentation
+        speech_text, card = presentation.build(data, prompt)
+        final_text = re.sub(r"\n-{3,}\n", "\n", final_text)
 
     # 2. Emit Standardized WebSocket Response
     from interfaces.voice.metrics import emit
@@ -672,17 +750,24 @@ async def finalize_mission(data: dict | str, websocket: WebSocket, cancel_event:
         "message": final_text,
         "final_response": final_text,
         "speech_response": speech_text,
+        "card": card,
         "execution": data.get("execution", "Success") if isinstance(data, dict) else "Success",
         "failure_category": data.get("failure_category") if isinstance(data, dict) else None,
         "is_cloud": IS_CLOUD  # Fix 3.9: reflects actual LLM provider
     })
 
-    # 3. Enforce Speech Sequence
-    if speech_text and not cancel_event.is_set():
+    # 3. Enforce Speech Sequence. With another request already waiting, the answer stays on screen.
+    if speech_text and not _voice_on():
+        await safe_send_json(websocket, {"type": "speech_end"})  # the screen waits for this before it is idle again
+    elif speech_text and not cancel_event.is_set() and not task_manager.has_waiting():
         from interfaces.voice.tts_service import speak
         state_manager.update_state(is_listening=True)
         await safe_send_json(websocket, {"type": "speech_start"})
-        await asyncio.to_thread(speak, speech_text, 1.0, cancel_event, "HQ")
+        task_manager.speaking = True
+        try:
+            await asyncio.to_thread(speak, speech_text, 1.0, cancel_event, "HQ")
+        finally:
+            task_manager.speaking = False
         emit('playback_finished', text=speech_text)
         await safe_send_json(websocket, {"type": "speech_end"})
 
@@ -716,6 +801,25 @@ def clock_answer(prompt: str) -> str | None:
     return " ".join(answers)
 
 
+def _spoken_failure(reason: str) -> str:
+    """The reason itself when it reads well aloud; otherwise point to the screen."""
+    text = re.sub(r"^ERROR(?: Step [\d.]+)?:\s*", "", str(reason)).strip()
+    first = re.split(r"(?<=[.!?])\s", text)[0]
+    if 5 < len(first) <= 160 and not re.search(r"[\\{}\[\]_]|Security|Exception", first):
+        return first
+    return "Sorry, I couldn't do that. The reason is on the screen."
+
+
+_FIXED_PHRASES = ("Let me work on that.", "That needs your approval. Please check the screen.")
+
+
+async def _say(text: str, cancel_event: asyncio.Event) -> None:
+    if not _voice_on():
+        return
+    from interfaces.voice.tts_service import speak
+    await asyncio.to_thread(speak, text, 1.0, cancel_event, "FIXED" if text in _FIXED_PHRASES else "HQ")
+
+
 def _discard_approvals(websocket: WebSocket) -> None:
     from agentic_core.confirmation import pending_confirmations
     _pending_approvals.pop(websocket, None)
@@ -739,32 +843,61 @@ async def execute_agent_task(prompt: str, websocket: WebSocket, cancel_event: as
         from agentic_core.learning.service import learned_answer
         direct = await asyncio.to_thread(learned_answer, prompt.strip()) or clock_answer(prompt)
         if direct is not None:
-            await finalize_mission(direct, websocket, cancel_event)
+            await finalize_mission(direct, websocket, cancel_event, prompt)
             return
 
     from capabilities.system.api_wrapper import process_command
     await safe_send_json(websocket, {"type": "execution_step", "message": "Validating request", "stage": "governance"})
     owner = {"owner": _ws_owners[websocket]} if websocket in _ws_owners else {}
-    result = await process_command(prompt, confirm_token=confirm_token, cancel_event=cancel_event, **owner)
+    from agentic_core import agent
+    acknowledged = None
+
+    async def show(text: str):
+        nonlocal acknowledged
+        if voice_trace_id and not acknowledged:
+            # Someone who spoke should know it is being worked on. Speech waits its turn,
+            # so this can never cut into the answer.
+            acknowledged = asyncio.create_task(_say("Let me work on that.", cancel_event))
+        await safe_send_json(websocket, {"type": "execution_step", "message": text, "stage": "reasoning"})
+
+    shown = agent.progress.set(show)
+    # Trials run in a worker thread, which cannot await.
+    from agentic_core import trial
+    loop = asyncio.get_running_loop()
+    trial.announce.set(lambda text: asyncio.run_coroutine_threadsafe(show(text), loop))
+    trial.stop.set(cancel_event)
+    try:
+        result = await process_command(prompt, confirm_token=confirm_token, cancel_event=cancel_event, **owner)
+    finally:
+        agent.progress.reset(shown)
     if cancel_event.is_set():
         return
     if result.get("execution") == "PendingConfirmation":
+        from agentic_core import presentation
         _pending_approvals[websocket] = {result["confirm_token"]: prompt}
         await safe_send_json(websocket, {
-            "type": "confirmation_required", "message": result.get("response", ""),
+            "type": "confirmation_required", "message": presentation.approval(result.get("response", "")),
             "prompt": prompt, "command": prompt, "tier": result.get("capability_tier"),
             "confirm_token": result["confirm_token"],
         })
+        if voice_trace_id:
+            await _say("That needs your approval. Please check the screen.", cancel_event)
         return
     success = result.get("execution") == "Success"
     state_manager.update_state(last_execution_status=result.get("execution", "Error"))
     if success:
-        await finalize_mission(result, websocket, cancel_event)
+        await finalize_mission(result, websocket, cancel_event, prompt)
     else:
         await safe_send_json(websocket, {
             "type": "error", "message": result.get("response", ""),
             "execution": result.get("execution"), "failure_category": result.get("failure_category"),
         })
+        # Someone who spoke is not necessarily looking at the screen.
+        if voice_trace_id:
+            await _say(_spoken_failure(result.get("response", "")), cancel_event)
+    if voice_trace_id and not cancel_event.is_set():
+        # Listen for a follow-up without needing the name again.
+        conversation_manager.start_session()
 
 
 
@@ -776,6 +909,7 @@ async def websocket_agent(websocket: WebSocket):
     active_agent_clients[websocket] = time.time()  # Voice goes to the newest connection.
     _ws_owners[websocket] = secrets.token_urlsafe(16)
     voice_requests: list[float] = []
+    home_tasks: set[asyncio.Task] = set()
     try:
         while True:
             raw = await websocket.receive_text()
@@ -787,6 +921,19 @@ async def websocket_agent(websocket: WebSocket):
                     await task_manager.interrupt_current()
                     conversation_manager.end_session()
                     await safe_send_json(websocket, {"type": "interrupted", "message": "Stopped."})
+                    continue
+
+                if msg.get("type") in ("home", "settings"):
+                    async def send_home(values):
+                        from agentic_core import home
+                        problems = await asyncio.to_thread(home.change, values) if isinstance(values, dict) else []
+                        if isinstance(values, dict) and values.get("voice") is False:
+                            from interfaces.voice.tts_service import stop
+                            await asyncio.to_thread(stop)
+                        await safe_send_json(websocket, {"type": "home", "problems": problems, **await asyncio.to_thread(home.summary)})
+                    # Reading the calendar can take seconds, and an interrupt must not wait for it.
+                    home_tasks.add(task := asyncio.create_task(send_home(msg.get("values") if msg["type"] == "settings" else None)))
+                    task.add_done_callback(home_tasks.discard)
                     continue
 
                 if msg.get('type') == 'voice_capture_start':
@@ -895,6 +1042,16 @@ def __main_entry__():
             f"[SECURITY] WARNING: bound to {host}, not loopback. /api/command executes "
             f"real OS actions — ensure this network is trusted and SENTINAL_API_TOKEN is set."
         )
+    # Uvicorn starts every service before it binds, and those keep a failed start alive.
+    import socket
+    with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_STREAM) as probe:
+        if os.name != "nt":
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind((host, port))
+        except OSError:
+            print(f"[SRE] Port {port} is already in use, probably by another SentinAL window. Not starting.")
+            sys.exit(1)
     print(f"[SECURITY] REST API token required for /api/command and /api/logs (see {_TOKEN_FILE}).")
     uvicorn.run("main:app", host=host, port=port, reload=False)
 

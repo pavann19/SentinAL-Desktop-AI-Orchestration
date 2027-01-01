@@ -55,3 +55,22 @@ for _writable_dir in (LOGS_DIR, DATA_DIR, MEMORY_DIR, TELEMETRY_DIR):
 
 # Debug log (visible in Electron DevTools console via backend pipe)
 print(f"[Paths] APP_DATA_ROOT -> {APP_DATA_ROOT}")
+
+
+_FOLDER_KEYS = {"desktop": "Desktop", "documents": "Personal", "document": "Personal",
+                "downloads": "{374DE290-123F-4565-9164-39C4925E467B}", "download": "{374DE290-123F-4565-9164-39C4925E467B}",
+                "pictures": "My Pictures", "music": "My Music", "videos": "My Video"}
+
+
+def known_folder(name: str) -> str | None:
+    """Real location of a personal folder; it may have been moved into OneDrive."""
+    key = _FOLDER_KEYS.get(name.lower())
+    if not key:
+        return None
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as handle:
+            return os.path.expandvars(winreg.QueryValueEx(handle, key)[0])
+    except (ImportError, OSError):
+        return os.path.join(os.path.expanduser("~"), name.capitalize())

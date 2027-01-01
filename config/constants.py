@@ -22,6 +22,7 @@ ALLOWLIST_INTENTS = {
     "MediaControlIntent",        # Pycaw volume, play/pause
     "WindowManagementIntent",    # Snap windows, virtual desktops, screenshot
     "DictationIntent",           # Hands-free universal typing
+    "PersonalSkillIntent",       # Fixed personal skills (capabilities/personal/skills.py)
     "UnknownIntent"
 }
 

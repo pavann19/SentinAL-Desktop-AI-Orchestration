@@ -212,7 +212,8 @@ def find_by_description(description: str) -> tuple[int, int] | None:
         # (the VLM fallback) has never worked at all. Mirrors the working
         # pattern in capabilities/system/vision_module.py::verify_screen_state
         # instead of inventing a new one.
-        from langchain_ollama import ChatOllama
+        from config.light_imports import chat_ollama
+        ChatOllama = chat_ollama()
 
         from capabilities.system.vision_module import VISION_MODEL, take_screenshot_base64
 

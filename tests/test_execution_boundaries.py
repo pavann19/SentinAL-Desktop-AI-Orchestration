@@ -40,22 +40,25 @@ def test_legacy_completion_records_use_the_selected_data_directory(monkeypatch, 
     assert Path(new_sentinel_path('synthetic')).parent == tmp_path / 'process-watches'
 
 
-@pytest.mark.parametrize('result', [
-    Mock(returncode=1, stdout='', stderr='synthetic inspection failure'),
-    Mock(returncode=0, stdout='', stderr=''),
-    Mock(returncode=0, stdout='malformed snapshot', stderr=''),
-])
-def test_failed_or_malformed_enumeration_cannot_prove_process_absence(monkeypatch, result):
-    monkeypatch.setattr(process_manager.subprocess, 'run', lambda *a, **kw: result)
+@pytest.mark.parametrize('rows', [[], [('', 7)], [('python.exe', 1), ('', 7)]])
+def test_empty_or_incomplete_enumeration_cannot_prove_process_absence(monkeypatch, rows):
+    monkeypatch.setattr(process_manager, '_running', lambda: rows)
     observation = postcondition_observer.observe_postcondition({'process_absent': 'synthetic.exe'})
     assert observation.verified is False and observation.confidence == 0
 
 
-def test_process_enumeration_timeout_is_unknown(monkeypatch):
-    def timeout(*a, **kw):
-        raise subprocess.TimeoutExpired('synthetic-tasklist', 10)
-    monkeypatch.setattr(process_manager.subprocess, 'run', timeout)
+def test_process_enumeration_failure_is_unknown(monkeypatch):
+    def denied():
+        raise OSError('synthetic snapshot failure')
+    monkeypatch.setattr(process_manager, '_running', denied)
     assert postcondition_observer.observe_postcondition({'process_absent': 'fixture.exe'}).verified is False
+
+
+def test_real_enumeration_can_prove_absence_and_presence():
+    import os
+    snapshot = process_manager.list_processes()
+    assert snapshot.available and os.getpid() in [item['pid'] for item in snapshot]
+    assert postcondition_observer.observe_postcondition({'process_absent': 'no-such-program.exe'}).verified is True
 
 
 def test_inaccessible_file_cannot_be_reported_as_deleted(monkeypatch):

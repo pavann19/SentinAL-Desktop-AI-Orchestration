@@ -20,7 +20,7 @@ from unittest.mock import MagicMock, mock_open, patch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 
-from dispatch_support import execute_confirmed_pipeline as execute_pipeline
+from tests.dispatch_support import execute_confirmed_pipeline as execute_pipeline
 
 
 def _os_step(actions, speech_response=""):

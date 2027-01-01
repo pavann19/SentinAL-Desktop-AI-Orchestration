@@ -123,7 +123,8 @@ async def supervise(task_manager):
                 except (psutil.Error, ValueError):
                     pass
                 root = Path(__file__).resolve().parents[2]
-                _process = await asyncio.to_thread(subprocess.Popen, [sys.executable, '-m', 'agentic_core.learning.worker', '--data', str(store.root)],
+                _process = await asyncio.to_thread(subprocess.Popen, [sys.executable, '-m', 'agentic_core.learning.worker', '--data', str(store.root),
+                                              '--parent', str(os.getpid())],
                                              cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                 store.event('worker_started', _process.pid)

@@ -181,7 +181,8 @@ class TestHandleAcademicResearch:
         broken_llm = MagicMock()
         broken_llm.invoke.side_effect = RuntimeError("connection refused")
 
-        with patch("config.settings.BrainConfig.get_cloud_llm", return_value=broken_llm):
+        with patch("config.settings.BrainConfig.get_cloud_llm", return_value=broken_llm), \
+             patch("config.settings.BrainConfig.get_local_llm", return_value=broken_llm):
             result = handle_academic_research(str(pdf), "")
 
         assert result.startswith("ERROR")

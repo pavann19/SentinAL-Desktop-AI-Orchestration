@@ -128,16 +128,68 @@ _FALLBACK_STRIP_PATTERNS = {
 }
 
 
+_MEDIA_WORDS = re.compile(
+    r"\b(?:play|watch|listen|stream|put on|hear|show me|songs?|music|videos?|movies?|films?|trailers?|youtube|spotify|"
+    r"netflix|tracks?|albums?|playlists?|episodes?|podcasts?|tutorials?|lo-?fi)\b", re.IGNORECASE)
+_SMALL_TALK = re.compile(
+    r"(?:(?:i'm|i am|i feel|i felt|i think|i've been|i have been|i like|i love|i hate|i had|i just|you're|you are|"
+    r"thanks|thank you|well done|good job|nice work|should i|how long would it take me|do you think|what do you think)\b"
+    r"[^,;]*)", re.IGNORECASE)
+
+
+def _is_small_talk(text: str) -> bool:
+    """A remark or a request for an opinion, with no second clause that could be a command."""
+    text = text.strip().replace("’", "'")
+    return bool(_SMALL_TALK.fullmatch(text)) and not re.search(
+        r"\b(?:and|so|then|please|can you|could you)\b|\b(?:want|need) (?:you )?to\b", text, re.IGNORECASE)
+
+
+def _simple_steps(prompt: str) -> list | None:
+    """Several commands in one sentence, when each is simple on its own; otherwise None."""
+    from capabilities.personal.skills import clean, split_commands
+    parts = split_commands(clean(prompt))
+    if not 2 <= len(parts) <= 6 or any(re.match(r"(?:type|write|remember|remind)\b", part, re.IGNORECASE) for part in parts):
+        return None
+    steps = []
+    for part in parts:
+        found = deterministic_fast_path(part)
+        if not found:
+            return None
+        steps.extend(found)
+    return steps
+
+
+def _every_step(commands: list[str]) -> list:
+    """A routine's saved commands, each understood as if it had just been said."""
+    steps = []
+    for command in commands:
+        if len(steps) >= 8:
+            break
+        from capabilities.personal import skills
+        if skills.routine_commands(command):
+            continue  # a routine cannot start another, so it cannot loop
+        steps.extend(extract_intent(command))
+    return steps
+
+
 def deterministic_fast_path(prompt: str) -> list | None:
     """
     Layer 1 ultra-fast routing for high-frequency commands. No embeddings or LLM.
     """
     p = prompt.lower().strip()
 
+    from capabilities.personal import skills
+    skill = skills.parse(prompt)
+    if skill:
+        return [skill]
+    routine = skills.routine_commands(skills.clean(prompt))
+    if routine:
+        return _every_step(routine)
+
     # Do not let a single-action shortcut discard another clause in the request.
     from agentic_core.planner import is_multistep_query
     if re.search(r"\b(?:and|then|after that|afterwards|followed by|subsequently)\b", p) and is_multistep_query(p):
-        return None
+        return _simple_steps(prompt)
 
     # Explicit dictation preserves the payload's case and still needs approval.
     dictated = re.fullmatch(r"(?:please\s+)?type\s+(?:the words\s+)?(.+)", prompt.strip(), re.IGNORECASE | re.DOTALL)
@@ -179,11 +231,25 @@ def deterministic_fast_path(prompt: str) -> list | None:
         return [{"intent": "ProcessManagementIntent", "action": "list", "target": "",
                  "speech_response": "Checking what's running."}]
 
-    app_map = {"chrome": "chrome", "notepad": "notepad", "calculator": "calc", "calc": "calc"}
+    from agentic_core.quick_commands import quick_steps
+    quick = quick_steps(prompt)
+    if quick:
+        return quick
+
+    app_map = {"chrome": "chrome", "google chrome": "chrome", "notepad": "notepad", "calculator": "calc", "calc": "calc",
+               "paint": "mspaint", "edge": "msedge", "microsoft edge": "msedge", "file explorer": "explorer",
+               "word": "winword", "excel": "excel", "powerpoint": "powerpnt", "vs code": "code",
+               "visual studio code": "code", "spotify": "spotify", "discord": "discord"}
     app_query = extract_app_query(p)
     if app_query and app_query in app_map:
         return [{"intent": "ApplicationLaunchIntent", "target": app_map[app_query],
                  "speech_response": f"Opening {app_query}."}]
+    # The same registry match the router stage makes, without waiting for the router.
+    if app_query and re.fullmatch(r"(?:please\s+)?(?:open|launch|start|run)\s+.+", p):
+        entry = registry.lookup(app_query)
+        if entry and entry[0] == "application":
+            return [{"intent": "ApplicationLaunchIntent", "target": entry[1],
+                     "speech_response": f"Opening {app_query}."}]
 
     # Fallback: the ENTIRE utterance is just an app name, no launch verb at all
     # (benchmark: app_notepad_terse, "notepad" alone, 0/3). extract_app_query()
@@ -452,6 +518,10 @@ def extract_intent(prompt: str, autonomous: bool = False) -> list:
         "good morning", "good evening", "good night", "good afternoon",
         "how are you", "what's up", "whats up", "yo", "hiya"
     }
+    from capabilities.personal import skills
+    skill = skills.parse(prompt)
+    if skill:
+        return [skill]
     if prompt.strip().lower() in _GREETING_TRIGGERS:
         print(f"[AUDIT] GREETING BYPASS - skipping LLM for: '{prompt}'")
         return [{"intent": "ConversationalIntent", "message": "Hello! SentinAL systems are online and ready. What would you like me to do today?", "speech_response": "Hello! How can I assist you?"}]
@@ -519,6 +589,12 @@ def extract_intent(prompt: str, autonomous: bool = False) -> list:
             # here was the second half of the same extraction bug: even when the
             # fast path was bypassed, "open the calculator" produced the lookup
             # key "the calculator", which matches nothing in the registry.
+            from agentic_core.quick_commands import quick_steps
+            quick = quick_steps(step_query)
+            if quick:
+                final_pipeline.extend(quick)
+                continue
+
             app_match = None
             node_name = extract_app_query(step_query.strip())
             if node_name:
@@ -539,7 +615,14 @@ def extract_intent(prompt: str, autonomous: bool = False) -> list:
                 })
                 continue
             
-            intent_data = router.route(step_query)
+            from capabilities.personal import skills
+            skill = skills.choose(step_query)
+            if skill:
+                final_pipeline.append(skill)
+                continue
+
+            intent_data = ({"intent": "ConversationalIntent", "confidence": 1.0}
+                           if _is_small_talk(step_query) else router.route(step_query))
             matched_intent = intent_data["intent"]
             confidence = intent_data["confidence"]
             is_ambiguous = intent_data.get("is_ambiguous", False)
@@ -622,6 +705,13 @@ def extract_intent(prompt: str, autonomous: bool = False) -> list:
                 except Exception as e:
                     print(f"[SRE] LLM Fallback failed: {e}")
             
+            if matched_intent == "MediaStreamingIntent" and not _MEDIA_WORDS.search(step_query):
+                # The classifier alone must not open a browser tab about something said in passing.
+                matched_intent = "ConversationalIntent"
+            if matched_intent == "PersonalSkillIntent":
+                # Chosen by a model, but no skill in the catalogue fits: answer instead.
+                matched_intent = "ConversationalIntent"
+
             # ── PHASE 2: PARAMETER EXTRACTION ─────────────────────────────────
             target_val = ""
             actions_val = []

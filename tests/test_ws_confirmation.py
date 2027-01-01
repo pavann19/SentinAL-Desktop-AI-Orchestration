@@ -54,7 +54,7 @@ def _client(monkeypatch):
     monkeypatch.setattr(main.task_manager, 'submit_task', immediate)
     monkeypatch.setattr(main.task_manager, 'cancel_tasks_for_websocket', AsyncMock())
 
-    async def finish(data, websocket, _event):
+    async def finish(data, websocket, _event, *_):
         await websocket.send_json({'type': 'final_response', 'message': data['response']})
 
     monkeypatch.setattr(main, 'finalize_mission', finish)

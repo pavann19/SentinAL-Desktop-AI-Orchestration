@@ -62,7 +62,8 @@ class _RotatingGroqLLM:
         self._client = self._build_client(self._index)
 
     def _build_client(self, index: int):
-        from langchain_groq import ChatGroq
+        from config.light_imports import chat_groq
+        ChatGroq = chat_groq()
         return ChatGroq(
             model_name=self._model_name, groq_api_key=self._api_keys[index],
             temperature=self._temperature, max_tokens=self._max_tokens,
@@ -119,9 +120,11 @@ class BrainConfig:
             if not ollama_reachable():
                 print("[BrainConfig] SENTINAL_OFFLINE: no local Ollama reachable — using deterministic mock LLM.")
                 return DeterministicMockLLM()
-        from langchain_ollama import ChatOllama
+        from config.light_imports import chat_ollama
+        ChatOllama = chat_ollama()
         model_name = os.getenv("OLLAMA_MODEL", "llama3.2:latest")
-        return ChatOllama(model=model_name, temperature=0, num_predict=num_predict)
+        return ChatOllama(model=model_name, temperature=0, num_predict=num_predict,
+                          keep_alive=os.getenv("OLLAMA_KEEP_ALIVE", "30m"))
 
     @staticmethod
     def _groq_api_keys() -> list[str]:
@@ -156,7 +159,8 @@ class BrainConfig:
 
         model_name = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
         if len(api_keys) == 1:
-            from langchain_groq import ChatGroq
+            from config.light_imports import chat_groq
+            ChatGroq = chat_groq()
             return ChatGroq(model_name=model_name, groq_api_key=api_keys[0], temperature=0, max_tokens=max_tokens,
                             timeout=10, max_retries=0)
         return _RotatingGroqLLM(api_keys, model_name, max_tokens=max_tokens)

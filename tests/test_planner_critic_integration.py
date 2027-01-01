@@ -8,7 +8,7 @@ import os
 from unittest.mock import patch
 
 import pytest
-from dispatch_support import execute_confirmed_graph as execute_goal_graph_observed
+from tests.dispatch_support import execute_confirmed_graph as execute_goal_graph_observed
 
 from agentic_core.budget import FAILURE_CATEGORY_BUDGET_EXCEEDED, PlanBudget
 from agentic_core.goal_graph import GoalGraph, GoalNode

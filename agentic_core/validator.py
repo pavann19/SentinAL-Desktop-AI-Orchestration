@@ -89,6 +89,47 @@ def validate_sandbox(target_path: str) -> bool:
 
 
 
+_PERSONAL_FOLDERS = ("Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos",
+                     "AppData", "OneDrive", ".ssh")
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def protected_deletion_reason(target_path: str) -> str | None:
+    """Why this path must never be deleted, even with approval; None when it may be.
+
+    Items inside a personal folder can be deleted. The folder itself, anything that
+    contains it, and this application's own files cannot."""
+    from config.paths import known_folder
+
+    def canonical(path):
+        return os.path.normcase(os.path.realpath(os.path.abspath(os.path.expandvars(path))))
+
+    def contains(parent, child):
+        return child == parent or child.startswith(parent.rstrip("\\/") + os.sep)
+
+    path = canonical(target_path)
+    home = os.path.expanduser("~")
+    keep = [home, _PROJECT_ROOT] + [os.path.join(home, name) for name in _PERSONAL_FOLDERS]
+    keep += [folder for folder in map(known_folder, _PERSONAL_FOLDERS) if folder]
+    if any(contains(path, canonical(item)) for item in keep):
+        return "That is a whole personal or application folder, so I won't delete it."
+    system = [os.environ.get(name) for name in ("ProgramFiles", "ProgramFiles(x86)", "ProgramData")]
+    private = [os.path.join(home, ".ssh"), os.path.join(_PROJECT_ROOT, ".git"),
+               os.path.join(_PROJECT_ROOT, ".env"), os.path.join(_PROJECT_ROOT, ".sentinal_token")]
+    if any(contains(canonical(item), path) for item in system + private if item):
+        return "That holds installed programs, credentials or project history, so I won't delete it."
+    return None
+
+
+# Deleting goes through FileDeletionIntent, which checks the path. These would avoid that
+# check, hide the real command, or fetch and run code.
+_BYPASS_SHELL = re.compile(
+    r"\bremove-item\b|\bclear-(?:recyclebin|content|disk)\b|\bformat-volume\b|\berase\b"
+    r"|::\s*delete\s*\(|\b(?:stop|restart)-computer\b|\binvoke-expression\b|\biex\b"
+    r"|downloadstring|\b(?:powershell|pwsh)(?:\.exe)?\b.*\s[-/]e(?:c|nc|ncodedcommand)?\b",
+    re.IGNORECASE)
+
+
 def validate_steps(steps: list) -> tuple[bool, str, bool]:
     """
     Validates an entire array of JSON execution steps.
@@ -196,6 +237,13 @@ def validate_steps(steps: list) -> tuple[bool, str, bool]:
                                     f"[Security Error] Step {i+1}.{action_idx+1}: Keyword '{keyword}'.",
                                     False)
 
+                    bypass = _BYPASS_SHELL.search(f"{payload} {action.get('value', '') or ''}")
+                    if bypass:
+                        security_logger.warning(f"SHELL BYPASS: '{payload_lower[:80]}'")
+                        return (False,
+                                f"[Security Error] Step {i+1}.{action_idx+1}: Shell deletion or hidden command.",
+                                False)
+
                     # 6b. Fix 3.1: Word-boundary dangerous command check
                     for cmd_word in SENSITIVE_CMD_WORDS:
                         if re.search(rf'\b{re.escape(cmd_word)}\b', payload_lower):
@@ -235,7 +283,11 @@ def validate_steps(steps: list) -> tuple[bool, str, bool]:
                                 f"[Security Error] Step {i+1}.{action_idx+1}: Blocked key(s) {blocked}.",
                                 False)
 
-        # 7. FileDeletion sandbox check on target path
+        # 7. FileDeletion checks on target path
+        if intent == "FileDeletionIntent":
+            protected = protected_deletion_reason(target)
+            if protected and validate_sandbox(target):
+                return False, f"[Security Error] Denied Step {i+1}: {protected}", False
         if intent == "FileDeletionIntent" and not validate_sandbox(target):
             return (False,
                     f"[Security Error] Denied Step {i+1}: Sandbox violation on deletion.",

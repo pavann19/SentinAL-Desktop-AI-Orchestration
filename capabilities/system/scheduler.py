@@ -8,16 +8,10 @@ registering anything anywhere. This version genuinely persists tasks to
 SQLite (agentic_core/memory_hook.py's scheduled_tasks table) and can list
 and cancel them for real.
 
-SCOPE, STATED HONESTLY: this makes tasks/reminders real, queryable, and
-persistent across restarts. It does NOT add active notification delivery —
-there is no background timer that pops a toast or speaks a reminder when
-due_at arrives. That is a genuinely separate feature (a resident scheduler
-loop, wired into main.py's lifecycle, plus a delivery mechanism) and belongs
-with the "proactive triggers" work already scoped in
-SENTINAL_V2_RECONCILED_ARCHITECTURE.md (§5) rather than bolted on here.
-Every response that saves a timed reminder says so explicitly, so nobody
-reasonably concludes they'll be notified when nothing will notify them —
-the same fabricated-confidence failure this rewrite exists to fix.
+This module saves, lists and cancels. Delivery is agentic_core/event_bus.py:
+while the backend runs it finds due rows, and main.py speaks them and sends
+them to the interface. Nothing is delivered while the backend is stopped;
+overdue reminders are delivered at the next start.
 
 Note this is unrelated to agentic_core/scheduler.py, which is the
 pipeline's internal task queue.
@@ -90,6 +84,7 @@ def _parse_due_at(text: str) -> float | None:
     """
     if not text:
         return None
+    text = _plain_numbers(text)
     match = _TIME_HINT_PATTERN.search(text)
     if not match:
         return None
@@ -121,6 +116,120 @@ def _clean_description(target: str, prompt: str) -> str:
     return cleaned or raw
 
 
+_NUMBER_WORDS = {word: str(value) for value, word in enumerate(
+    ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"], 1)}
+_NUMBER_WORDS |= {"fifteen": "15", "twenty": "20", "thirty": "30", "forty": "40", "forty-five": "45", "sixty": "60"}
+_WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+_REPEAT_PATTERN = re.compile(
+    r"\b(?:every|each)\s+(day|morning|afternoon|evening|night|weekday|" + "|".join(_WEEKDAYS) + r")\b|\b(daily)\b",
+    re.IGNORECASE)
+_USUAL_TIME = {"morning": "8am", "afternoon": "2pm", "evening": "6pm", "night": "9pm"}
+
+
+def _plain_numbers(text: str) -> str:
+    """"in half an hour" -> "in 30 minutes", "in ten minutes" -> "in 10 minutes"."""
+    text = re.sub(r"\bhalf an hour\b", "30 minutes", text, flags=re.IGNORECASE)
+    text = re.sub(r"\b(in|for)\s+an?\s+(minute|hour|day|week)\b", r"\1 1 \2", text, flags=re.IGNORECASE)
+    text = re.sub(r"\b(\d+)[ -](minute|hour) (timer|alarm)\b", r"\3 for \1 \2s", text, flags=re.IGNORECASE)
+    words = "|".join(sorted(_NUMBER_WORDS, key=len, reverse=True))
+
+    def clock(match):
+        hour = int(_NUMBER_WORDS.get(match[2].lower(), match[2]))
+        part = match[1].lower()
+        if part == "quarter to":
+            hour = 12 if hour == 1 else hour - 1
+        return f"{hour}:{ {'half past': '30', 'quarter past': '15', 'quarter to': '45'}[part]}"
+
+    text = re.sub(rf"\b(half past|quarter past|quarter to)\s+({words}|\d{{1,2}})\b", clock, text, flags=re.IGNORECASE)
+    return re.sub(rf"\b(in|for|at)\s+({words})\b(?=\s+(?:minute|hour|day|week)|\s*(?:am|pm)?\b)",
+                  lambda match: f"{match[1]} {_NUMBER_WORDS[match[2].lower()]}", text, flags=re.IGNORECASE)
+
+
+def _repeat(text: str) -> str | None:
+    """How a reminder repeats: 'daily', 'weekdays', 'weekly', or None."""
+    match = _REPEAT_PATTERN.search(text or "")
+    if not match:
+        return None
+    word = (match[1] or "day").lower()
+    return "weekdays" if word == "weekday" else "weekly" if word in _WEEKDAYS else "daily"
+
+
+def _first_repeat(text: str, now: float) -> float | None:
+    from datetime import datetime, timedelta
+    text = _plain_numbers(text)
+    word = (_REPEAT_PATTERN.search(text)[1] or "day").lower()
+    at = re.search(r"\b(?:at\s+)?(\d{1,2}(?::\d{2})?\s*(?:am|pm)|\d{1,2}:\d{2})\b|\bat\s+(\d{1,2})\b", text, re.IGNORECASE)
+    clock = (at[1] or at[2]) if at else _USUAL_TIME.get(word, "9am")
+    parts = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?", clock.strip(), re.IGNORECASE)
+    hour, minute, half = int(parts[1]), int(parts[2] or 0), (parts[3] or "").lower()
+    if half:
+        hour = hour % 12 + (12 if half == "pm" else 0)
+    elif hour < 12 and word in {"afternoon", "evening", "night"}:
+        hour += 12
+    if hour > 23 or minute > 59:
+        return None
+    today = datetime.fromtimestamp(now)  # noqa: DTZ006 (the user's clock)
+    due = today.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    while (due <= today or (word == "weekday" and due.weekday() > 4)
+           or (word in _WEEKDAYS and due.weekday() != _WEEKDAYS.index(word))):
+        due += timedelta(days=1)
+    return due.timestamp()
+
+
+def reminder_subject(request: str) -> str:
+    """"remind me in an hour to call my mom" -> "to call your mom"."""
+    from capabilities.personal.profile import _to_second_person
+    subject = re.sub(r"^(?:please\s+)?(?:remind me|(?:set|create|add) (?:a|an) (?:\w+ )?reminder)\s*", "",
+                     plain_description(request), flags=re.IGNORECASE)
+    return _to_second_person(re.sub(r"\s*\bat\s*$", "", subject).strip())
+
+
+def _confirmation(request: str, due_at: float, kind: str | None) -> str:
+    """Short enough to be spoken, with the time so a misheard one is noticed."""
+    from datetime import datetime
+    due = datetime.fromtimestamp(due_at)  # noqa: DTZ006 (the user's clock)
+    today = datetime.now()  # noqa: DTZ005
+    clock = due.strftime("%I:%M %p").lstrip("0")
+    days = (due.date() - today.date()).days
+    when = clock + ("" if days == 0 else " tomorrow" if days == 1 else f" on {due.strftime('%A, %B')} {due.day}")
+    if kind:
+        when = clock + {"daily": " every day", "weekdays": " every weekday"}.get(kind, f" every {due.strftime('%A')}")
+    if re.search(r"\btimer\b", request, re.IGNORECASE):
+        return f"Timer set. It ends at {when}."
+    if re.search(r"\balarm\b|\bwake me\b", request, re.IGNORECASE):
+        return f"Alarm set for {when}. Keep SentinAL running so you hear it."
+    subject = reminder_subject(request)
+    subject = subject if re.match(r"(?:to|about|that)\b", subject) else f"about {subject}"
+    return f"I'll remind you {subject} at {when}, as long as SentinAL is running."
+
+
+def next_occurrence(due_at: float, kind: str, now: float) -> float | None:
+    """The next time after now for a repeating reminder; keeps the clock time across DST."""
+    from datetime import datetime, timedelta
+    if kind not in {"daily", "weekdays", "weekly"}:
+        return None
+    due = datetime.fromtimestamp(due_at)  # noqa: DTZ006 (the user's clock)
+    while due.timestamp() <= now or (kind == "weekdays" and due.weekday() > 4):
+        due += timedelta(days=7 if kind == "weekly" else 1)
+    return due.timestamp()
+
+
+def plain_description(description: str) -> str:
+    """The reminder without its own timing words."""
+    text = _REPEAT_PATTERN.sub("", _TIME_HINT_PATTERN.sub("", _plain_numbers(description or "")))
+    return re.sub(r"\s{2,}", " ", text).strip(" ,.") or description
+
+
+def spoken_reminder(description: str) -> str:
+    """The reminder without its own timing: "drink water in 1 minute" -> "drink water"."""
+    if re.search(r"\btimer\b", description or "", re.IGNORECASE):
+        length = re.search(r"(\d+)\s*(minute|hour)", _plain_numbers(description), re.IGNORECASE)
+        return f"Your {length[1]} {length[2]} timer is up." if length else "Your timer is up."
+    if re.search(r"\bwake me\b|\balarm\b", description or "", re.IGNORECASE):
+        return "This is your alarm. Time to get up."
+    return f"Reminder: {plain_description(description)}."
+
+
 def _format_due(due_at: float | None) -> str:
     if due_at is None:
         return ""
@@ -132,19 +241,21 @@ def _add_task(target: str, prompt: str) -> str:
     if not description:
         return "ERROR: I couldn't tell what to add — the request had no task description."
 
-    due_at = _parse_due_at(prompt)
+    if re.fullmatch(r"(?:please )?remind me (?:about|of|to do) (?:it|that|this|the thing|that thing|the stuff|something)(?: (?:later|again|soon))?[.!]?",
+                    plain_description(prompt or description).lower()):
+        return "ERROR: What should I remind you about, and when?"
+    kind = _repeat(prompt)
+    due_at = _first_repeat(prompt, time.time()) if kind else _parse_due_at(prompt)
+    if due_at is None and re.search(r"\b(?:timer|alarm|wake me)\b", prompt or "", re.IGNORECASE):
+        return "ERROR: I didn't catch the time. Try 'set a timer for 10 minutes' or 'wake me at 7 am'."
     task_id = uuid.uuid4().hex
     try:
-        _memory().register_scheduled_task(task_id, description, due_at, time.time())
+        _memory().register_scheduled_task(task_id, description, due_at, time.time(), **({"kind": kind} if kind else {}))
     except Exception as e:
         return f"ERROR: couldn't save '{description}' — {e}"
 
     if due_at is not None:
-        return (
-            f"Saved: \"{description}\"{_format_due(due_at)}. This is stored and you can ask "
-            "me to list it later, but I don't yet send active notifications — I won't "
-            "alert you when it's due, so keep your own reminder for anything time-critical."
-        )
+        return _confirmation(prompt or description, due_at, kind)
     return f"Saved to your task list: \"{description}\"."
 
 
@@ -203,16 +314,23 @@ def _cancel_task(target: str, prompt: str) -> str:
     return f"Cancelled: \"{task['description']}\"."
 
 
+def request_kind(prompt: str) -> str:
+    """'add', 'list' or 'cancel'. "Remind me to complete the report" is an add."""
+    text = (prompt or "").lower().strip()
+    if re.match(r"(?:please\s+)?(?:remind me|wake me|(?:set|create|add)\s+an?\s)", text):
+        return "add"
+    if any(trigger in text for trigger in _LIST_TRIGGERS):
+        return "list"
+    return "cancel" if any(trigger in text for trigger in _CANCEL_TRIGGERS) else "add"
+
+
 def handle_scheduler(target: str, prompt: str) -> str:
     """Routes to add/list/cancel based on the request's own wording — see
-    module docstring for the one thing this deliberately does NOT do
-    (active notification delivery)."""
-    lower_prompt = (prompt or "").lower()
-
-    if any(trigger in lower_prompt for trigger in _LIST_TRIGGERS):
+    module docstring for how due reminders are delivered."""
+    kind = request_kind(prompt)
+    if kind == "list":
         return _list_tasks()
-
-    if any(trigger in lower_prompt for trigger in _CANCEL_TRIGGERS):
+    if kind == "cancel":
         return _cancel_task(target, prompt)
 
     return _add_task(target, prompt)

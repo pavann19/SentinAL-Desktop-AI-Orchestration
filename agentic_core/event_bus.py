@@ -26,6 +26,7 @@ import contextlib
 import logging
 import os
 import time
+import uuid
 
 from agentic_core.memory_hook import MemoryManager
 
@@ -33,7 +34,8 @@ _logger = logging.getLogger("EventBus")
 
 # Slow on purpose — this is background trigger reconciliation, not a hot path,
 # and a reminder that fires 30 s late is fine.
-POLL_INTERVAL_SECONDS = float(os.getenv("SENTINAL_EVENT_BUS_POLL_SECONDS", "30.0"))
+POLL_INTERVAL_SECONDS = float(os.getenv("SENTINAL_EVENT_BUS_POLL_SECONDS", "2.0"))  # a timer should ring on time
+SAMPLE_INTERVAL_SECONDS = 30.0
 
 # Master off switch. When false the loop starts, logs once, and no-ops every
 # tick — so wiring in main.py can stay unconditional.
@@ -63,6 +65,12 @@ def _poll_once(memory: MemoryManager) -> list[dict]:
     for task in due:
         with contextlib.suppress(Exception):
             memory.mark_scheduled_task_notified(task["task_id"], now)
+        from capabilities.system.scheduler import next_occurrence
+        following = next_occurrence(task["due_at"], task.get("kind") or "reminder", now)
+        if following:
+            with contextlib.suppress(Exception):
+                memory.register_scheduled_task(uuid.uuid4().hex, task["description"], following, now, kind=task["kind"])
+                memory.complete_scheduled_task(task["task_id"], now)
     return due
 
 
@@ -84,13 +92,16 @@ async def event_bus_loop(on_event=None, memory: MemoryManager | None = None,
         while True:
             # S7 world model still samples even with the reminder sweep off.
             await asyncio.to_thread(_env_sample)
-            await asyncio.sleep(tick)
+            await asyncio.sleep(max(tick, SAMPLE_INTERVAL_SECONDS) if interval is None else tick)
 
+    sampled = float("-inf")
     _logger.info(f"Event bus started (every {tick}s, notify-only)")
 
     while True:
         try:
-            await asyncio.to_thread(_env_sample)  # S7 world model sample
+            if interval is not None or time.monotonic() - sampled >= SAMPLE_INTERVAL_SECONDS:
+                sampled = time.monotonic()
+                await asyncio.to_thread(_env_sample)  # S7 world model sample
             due = await asyncio.to_thread(_poll_once, mem)
             for task in due:
                 _logger.info(f"[event] reminder due: {task['task_id'][:8]} '{task['description']}'")

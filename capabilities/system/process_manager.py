@@ -7,11 +7,11 @@
 #   - kill_process() ONLY kills non-system processes (validates against SOFT_SENSITIVE_TARGETS)
 #   - All results returned as structured dicts for LLM summarization
 
-import csv
-import io
 import logging
+import os
 import re
 import subprocess
+import time
 
 from config.constants import SENSITIVE_TARGETS, SOFT_SENSITIVE_TARGETS
 
@@ -33,57 +33,123 @@ class ProcessSnapshot(list):
         self.available = available
 
 
-def list_processes(name_filter: str = "") -> list[dict]:
+def _running() -> list[tuple[str, int]]:
+    """(image name, pid) of every process, from one operating-system snapshot."""
+    if os.name != "nt":
+        import psutil
+        return [(process.info["name"], process.info["pid"]) for process in psutil.process_iter(["name", "pid"])]
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD),
+                    ("heap", ctypes.c_size_t), ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
+                    ("parent", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD),
+                    ("name", wintypes.WCHAR * 260)]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel.Process32FirstW.argtypes = kernel.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    snapshot = kernel.CreateToolhelp32Snapshot(2, 0)  # 2: processes
+    if snapshot in (None, ctypes.c_void_p(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        entry, found = Entry(), []
+        entry.size = ctypes.sizeof(Entry)
+        more = kernel.Process32FirstW(snapshot, ctypes.byref(entry))
+        while more:
+            found.append((entry.name, entry.pid))
+            more = kernel.Process32NextW(snapshot, ctypes.byref(entry))
+        if ctypes.get_last_error() != 18:  # 18: no more entries, the normal end
+            raise ctypes.WinError(ctypes.get_last_error())
+        return found
+    finally:
+        kernel.CloseHandle(snapshot)
+
+
+def _memory_kb(pid: int) -> str:
+    import psutil
+    try:
+        return f"{psutil.Process(pid).memory_info().rss // 1024:,} K"
+    except psutil.Error:
+        return "N/A"
+
+
+def list_processes(name_filter: str = "", with_memory: bool = False) -> list[dict]:
     """
     Returns a list of running processes as structured dicts.
     Optionally filtered by a case-insensitive name substring.
 
+    This runs before and after every command, so it reads the process table directly:
+    tasklist.exe took about a second each time.
+
     Returns:
-        [{"name": str, "pid": int, "mem_kb": str}]
+        [{"name": str, "pid": int, "mem_kb": str}]   (mem_kb is "" unless with_memory)
     """
     try:
-        result = subprocess.run(
-            ["tasklist", "/fo", "csv", "/nh"],
-            capture_output=True, text=True, timeout=10,
-            check=False,  # returncode checked explicitly below, not via exception
-        )
-        if result.returncode != 0:
-            _logger.error(f"tasklist failed: {result.stderr.strip()}")
-            return ProcessSnapshot(available=False)
-
-        processes = []
-        complete = True
-        rows_seen = 0
-        reader = csv.reader(io.StringIO(result.stdout))
-        for row in reader:
-            rows_seen += 1
-            if len(row) < 5:
-                complete = False
-                continue
-            name, pid, _, _, mem = row[0], row[1], row[2], row[3], row[4]
-            name_clean = name.strip('"')
-            try:
-                process_id = int(pid.strip('"'))
-                if name_filter and name_filter.lower() not in name_clean.lower():
-                    continue
-                processes.append({
-                    "name": name_clean,
-                    "pid": process_id,
-                    "mem_kb": mem.strip('"'),
-                })
-            except ValueError:
-                complete = False
-                continue
-
+        running = _running()
+        processes = [{"name": name, "pid": pid, "mem_kb": _memory_kb(pid) if with_memory else ""}
+                     for name, pid in running if name and name_filter.lower() in name.lower()]
         _logger.info(f"list_processes: found {len(processes)} matching '{name_filter}'")
-        return ProcessSnapshot(processes, available=complete and rows_seen > 0)
+        return ProcessSnapshot(processes, available=bool(running) and all(name for name, _ in running))
 
-    except subprocess.TimeoutExpired:
-        _logger.error("tasklist timed out after 10s")
-        return ProcessSnapshot(available=False)
     except Exception as e:
         _logger.error(f"list_processes error: {e}")
         return ProcessSnapshot(available=False)
+
+
+def _app_windows(image: str) -> list[int]:
+    """Visible top-level windows of one app, including Store apps shown by a host process."""
+    import psutil
+    import win32gui
+    import win32process
+
+    title = {"calculatorapp.exe": "Calculator"}.get(image)
+    found = []
+
+    def visit(handle, _):
+        if not win32gui.IsWindowVisible(handle) or not win32gui.GetWindowText(handle):
+            return
+        try:
+            name = psutil.Process(win32process.GetWindowThreadProcessId(handle)[1]).name().lower()
+        except psutil.Error:
+            return
+        if name == image or (title and name == "applicationframehost.exe"
+                             and win32gui.GetWindowText(handle) == title):
+            found.append(handle)
+
+    win32gui.EnumWindows(visit, None)
+    return found
+
+
+def close_app(target: str, timeout: float = 4.0) -> str:
+    """Ask an app's windows to close, as the X button does, then check that they did.
+
+    The app may still ask about unsaved work; it is never forced to exit."""
+    from agentic_core.quick_commands import CLOSABLE_APPS
+
+    image = (target or "").strip().lower()
+    if image not in CLOSABLE_APPS.values():
+        return f"ERROR: I can only close everyday apps by name, not '{target}'."
+    name = next(spoken for spoken, value in CLOSABLE_APPS.items() if value == image)
+    try:
+        import win32con
+        import win32gui
+        windows = _app_windows(image)
+        if not windows:
+            return f"ERROR: {name} has no open window to close."
+        for handle in windows:
+            win32gui.PostMessage(handle, win32con.WM_CLOSE, 0, 0)
+        deadline = time.monotonic() + timeout
+        while _app_windows(image):
+            if time.monotonic() > deadline:
+                return f"ERROR: {name} is still open. It may be asking about unsaved work."
+            time.sleep(0.2)
+        return f"I have closed {name}."
+    except Exception as e:
+        _logger.error(f"close_app error: {e}")
+        return f"ERROR closing {name}: {e}"
 
 
 def kill_process(target: str) -> str:
