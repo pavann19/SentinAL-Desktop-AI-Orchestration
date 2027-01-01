@@ -105,6 +105,12 @@ class TestWindowManagement:
 # dictation.py
 # ══════════════════════════════════════════════════════════════════════════════
 class TestDictation:
+    @pytest.fixture(autouse=True)
+    def _a_window_is_in_front(self):
+        """Whatever is really in front of the person running the tests must not decide them."""
+        with patch("capabilities.system.dictation._typing_window", return_value=1):
+            yield
+
     def test_empty_input_is_handled_without_calling_llm(self):
         assert "didn't hear anything" in handle_dictation("", "").lower()
 
@@ -171,7 +177,7 @@ class TestMediaControl:
         message would be more consistent with the rest of the fabricated-
         success cleanup, but this already fails honestly, just without a
         prefix - not the fabrication defect, out of scope here)."""
-        result = handle_media_control("", "turn up the volume")
+        result = handle_media_control("", "make it nicer to listen to")
         assert "Failed to understand media command" in result
 
     @patch("agentic_core.processor._get_routing_llm")

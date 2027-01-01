@@ -213,6 +213,11 @@ def _run_install(cmd: list[str], label: str, cwd: str | None = None, script_body
     work_dir = cwd or os.getcwd()
     inner_cmd = " ".join(f'"{arg}"' if " " in arg else arg for arg in cmd)
 
+    from agentic_core import trial
+    verdict = trial.try_code(inner_cmd, cwd=work_dir, seconds=300)
+    if not verdict.ok:
+        return f"ERROR: {verdict.refusal()}"
+
     script_dir = os.path.join(os.environ.get("TEMP", tempfile.gettempdir()), "SentinAL_DependencyInstall")
     sentinel_path = None
     try:

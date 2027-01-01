@@ -2,110 +2,125 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import useSystemStore from '../../store/useSystemStore';
 
 /* ═══════════════════════════════════════════════════
-   COMMAND MODE — Invisible System Command Line
-   
-   Activation: "/" or "Enter"
-   Cancel: "Escape"
-   Auto-dismiss after command execution
+   COMMAND BOX — always there, bottom centre
+   Click it, press "/", or call the window up: then type.
+   ↑/↓ recalls earlier commands, Tab completes a suggestion.
    ═══════════════════════════════════════════════════ */
 
+const EXAMPLES = [
+  'Brief me', 'My goals', 'What is on my calendar today', 'Show my past answers', 'What did you tell me about ',
+  'Summarize my screen', 'Read my clipboard', 'Remind me to ', 'Find my ', 'Research ', 'Compare ', 'Plan my day: ',
+  'Help me prepare for ', 'Convert 5 miles to km', 'EMI on 5 lakh at 9% for 5 years', 'How many days until ',
+  'AI status', 'Which questions are waiting', 'System status', 'Weather tomorrow', 'What can you do',
+];
+
+/** Earlier commands first, then examples; both only when they contain what was typed. */
+function suggest(typed, history) {
+  const text = typed.trim().toLowerCase();
+  if (!text) return [];
+  const pool = [...[...history].reverse(), ...EXAMPLES];
+  const matches = pool.filter((item) => item.toLowerCase().includes(text) && item.trim().toLowerCase() !== text);
+  return [...new Set(matches)].slice(0, 5);
+}
+
+const TYPING = ['INPUT', 'TEXTAREA', 'SELECT'];
+
 export default function CommandInput({ onCommand }) {
-  const { bootPhase } = useSystemStore();
-  const [active, setActive] = useState(false);
+  const { commandHistory, rememberCommand, wsStatus, confirmationPending, settingsOpen } = useSystemStore();
+  const [place, setPlace] = useState(null); // position in the history while using ↑/↓
   const [value, setValue] = useState('');
-  const [visible, setVisible] = useState(false); // controls CSS transition
+  const [focused, setFocused] = useState(false);
   const inputRef = useRef(null);
+  const online = wsStatus.agent === 'connected';
 
-  // ── Global keyboard listener ──
   useEffect(() => {
-    if (bootPhase !== 'done') return;
-
-    const handleKeyDown = (e) => {
-      // Ignore if already typing in an input
-      if (active) return;
-
-      if (e.key === '/' || e.key === 'Enter') {
-        e.preventDefault();
-        setActive(true);
-        setValue('');
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [bootPhase, active]);
-
-  // ── Focus & animate in when active ──
-  useEffect(() => {
-    if (active) {
-      // Trigger CSS transition on next frame
-      requestAnimationFrame(() => setVisible(true));
-      // Focus the input after mount
-      setTimeout(() => inputRef.current?.focus(), 50);
-    }
-  }, [active]);
-
-  // ── Dismiss handler ──
-  const dismiss = useCallback(() => {
-    setVisible(false);
-    // Wait for fade-out transition to complete
-    setTimeout(() => {
-      setActive(false);
-      setValue('');
-    }, 300);
+    inputRef.current?.focus();
+    const focus = () => inputRef.current?.focus();
+    window.electronAPI?.on?.('window:focus-input', focus);
+    return () => window.electronAPI?.removeAllListeners?.('window:focus-input');
   }, []);
 
-  // ── Submit handler ──
-  const handleKeyDown = useCallback((e) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      dismiss();
+  // "/" or Enter from anywhere goes to the box, unless something else is using the key.
+  useEffect(() => {
+    const handleKey = (e) => {
+      if (confirmationPending || settingsOpen || TYPING.includes(e.target.tagName) || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.key === '/' || (e.key === 'Enter' && e.target.tagName !== 'BUTTON')) {
+        e.preventDefault();
+        inputRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [confirmationPending, settingsOpen]);
+
+  const submit = useCallback(() => {
+    const cmd = value.trim();
+    if (!cmd) return;
+    // What was typed stays in the box when it could not be sent.
+    if (onCommand(cmd) === false) {
+      useSystemStore.getState().addNotification('Not connected yet. Your text is still here.', 'warn');
       return;
     }
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      const cmd = value.trim();
-      if (!cmd) {
-        dismiss();
-        return;
-      }
-      onCommand(cmd);
-      dismiss();
-    }
-  }, [value, onCommand, dismiss]);
+    rememberCommand(cmd);
+    setValue('');
+    setPlace(null);
+  }, [value, onCommand, rememberCommand]);
 
-  if (bootPhase !== 'done') return null;
-  if (!active) return null;
+  const handleKeyDown = (e) => {
+    if (e.key === 'Escape' && value) {
+      e.preventDefault(); // clears the box first; a second Escape stops or closes
+      setValue('');
+      setPlace(null);
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!commandHistory.length) return;
+      const next = (place ?? commandHistory.length) + (e.key === 'ArrowUp' ? -1 : 1);
+      if (next >= commandHistory.length) {
+        setPlace(null);
+        setValue('');
+      } else if (next >= 0) {
+        setPlace(next);
+        setValue(commandHistory[next]);
+      }
+    } else if (e.key === 'Tab' && !e.shiftKey) {
+      const [first] = suggest(value, commandHistory);
+      if (first) {
+        e.preventDefault();
+        setValue(first);
+      }
+    } else if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      submit();
+    }
+  };
+
+  const suggestions = focused && place === null ? suggest(value, commandHistory) : [];
 
   return (
-    <>
-      {/* Subtle dim overlay */}
-      <div
-        className="cmd-overlay"
-        style={{ opacity: visible ? 1 : 0 }}
-        onClick={dismiss}
+    <div className={`cmd-line ${focused ? 'is-focused' : ''}`}>
+      {suggestions.length > 0 && (
+        <div className="cmd-suggestions">
+          {suggestions.map((item) => (
+            <button type="button" key={item} onMouseDown={(e) => e.preventDefault()} onClick={() => { setValue(item); inputRef.current?.focus(); }}>{item}</button>
+          ))}
+          <span>Tab completes · ↑ earlier commands</span>
+        </div>
+      )}
+      <input
+        ref={inputRef}
+        type="text"
+        aria-label="Ask or tell SentinAL"
+        placeholder={online ? 'Ask or tell me anything' : 'Connecting...'}
+        value={value}
+        onChange={(e) => { setValue(e.target.value); setPlace(null); }}
+        onKeyDown={handleKeyDown}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        spellCheck="false"
+        autoComplete="off"
+        className="cmd-input"
       />
-
-      {/* Floating command line */}
-      <div
-        className="cmd-line"
-        style={{
-          opacity: visible ? 1 : 0,
-          transform: visible ? 'translateX(-50%) translateY(0)' : 'translateX(-50%) translateY(12px)',
-        }}
-      >
-        <span className="cmd-prefix">›</span>
-        <input
-          ref={inputRef}
-          type="text"
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          onKeyDown={handleKeyDown}
-          spellCheck="false"
-          autoComplete="off"
-          className="cmd-input"
-        />
-      </div>
-    </>
+      <button type="button" className="cmd-send" disabled={!value.trim()} onClick={submit}>Send</button>
+    </div>
   );
 }

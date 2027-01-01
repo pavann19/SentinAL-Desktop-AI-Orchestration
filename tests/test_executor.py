@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from unittest.mock import MagicMock, patch
 
 import pytest
-from dispatch_support import execute_confirmed_pipeline as execute_pipeline
+from tests.dispatch_support import execute_confirmed_pipeline as execute_pipeline
 
 from agentic_core.executor import _sanitize_shell_cmd
 

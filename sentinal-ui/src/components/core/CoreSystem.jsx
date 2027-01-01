@@ -159,7 +159,7 @@ export default function CoreSystem() {
   const { booted, state } = useSystemStore();
 
   return (
-    <div className="core-container" style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', width: 600, height: 600 }}>
+    <div className="core-container">
       {/* Consolidate all layers into a single canvas for perfect center lock */}
       <canvas
         ref={coreCanvasRef}

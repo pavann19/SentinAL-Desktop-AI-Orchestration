@@ -1,4 +1,4 @@
-import { useCallback, useRef, useEffect } from 'react';
+import { useCallback, useEffect } from 'react';
 import useSystemStore from '../store/useSystemStore';
 import { useIdleTimer, useLiveBackend } from '../hooks/useSystem';
 import { sendCommand, sendInterrupt } from '../services/wsService';
@@ -11,61 +11,49 @@ import Dashboard from '../components/hud/Dashboard';
 import Terminal from '../components/hud/Terminal';
 import TaskPanel from '../components/hud/TaskPanel';
 import Notifications from '../components/ui/Notifications';
+import ResultCard from '../components/ui/ResultCard';
+import HomePanel from '../components/ui/HomePanel';
+import SettingsPanel from '../components/ui/SettingsPanel';
+import TitleBar from '../components/ui/TitleBar';
 import CommandInput from '../components/ui/CommandInput';
 import ConfirmationDialog from '../components/ui/ConfirmationDialog'; // FIX 6
 
 /* ═══════════════════════════════════════════════════
    MAIN UI — Full-screen AI OS Layout
-   Boot: voice wake → spinup → fiery → flash → panels
+   Opens ready to use: today's items and the command box
    ═══════════════════════════════════════════════════ */
 
 export default function MainUI() {
-  const { booted, state, mode, bootPhase } = useSystemStore();
-  const flashRef = useRef(null);
+  const { state, mode, bootPhase, compact } = useSystemStore();
 
   // Activate hooks
   useIdleTimer(15000);
   useLiveBackend(); // Initializes /ws/telemetry + /ws/agent after boot
 
-  // ── Manual Wake Trigger (Keyboard Fallback) ──
-  // Listens for Enter key while in standby to manually boot the system.
+  // Ready at once: the loading screen has already covered the wait.
   useEffect(() => {
-    if (booted) return;
-    
-    const handleKey = (e) => {
-      if (e.key === 'Enter') {
-        useSystemStore.getState().triggerWake();
-      }
-    };
-    
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [booted]);
-
-  // ── Flash overlay control ──
-  useEffect(() => {
-    if (bootPhase === 'flash' && flashRef.current) {
-      flashRef.current.style.opacity = '1';
-    }
-    if (bootPhase === 'done' && flashRef.current) {
-      setTimeout(() => {
-        if (flashRef.current) flashRef.current.style.opacity = '0';
-      }, 100);
-    }
-  }, [bootPhase]);
+    if (!useSystemStore.getState().booted) useSystemStore.getState().finishBoot();
+    const desktop = window.electronAPI;
+    const setMode = (mode) => useSystemStore.setState({ compact: mode === 'compact' });
+    desktop?.getDesktopInfo?.().then((info) => { setMode(info.mode); useSystemStore.setState({ hotkey: info.hotkey }); });
+    desktop?.on?.('window:mode', setMode);
+    return () => desktop?.removeAllListeners?.('window:mode');
+  }, []);
 
   // ── Command handler ── Routes to live agent WebSocket
   const handleCommand = useCallback((cmd) => {
-    sendCommand(cmd);
+    return sendCommand(cmd);
   }, []);
 
   // ── Global Interrupt Listener ──
   useEffect(() => {
     const handleKey = (e) => {
       // Allow Escape to interrupt ongoing missions if system is active
-      if (e.key === 'Escape' && state !== 'idle') {
+      // The command line handles Escape itself while it is open.
+      if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
-        sendInterrupt();
+        if (state !== 'idle' && state !== 'cooldown') sendInterrupt();
+        else useSystemStore.getState().closeResult();
       }
     };
     window.addEventListener('keydown', handleKey);
@@ -82,6 +70,7 @@ export default function MainUI() {
     isSecurityMode ? 'security-mode' : '',
     isIdle ? 'idle-mode' : '',
     isProcessing ? 'processing' : '',
+    compact ? 'compact' : '',
   ].filter(Boolean).join(' ');
 
   return (
@@ -89,16 +78,7 @@ export default function MainUI() {
       {/* ═══ BACKGROUND CANVAS ═══ */}
       <Background />
 
-      {/* ═══ FLASH OVERLAY ═══ */}
-      <div ref={flashRef} className="flash-overlay" />
-
-      {/* ═══ STANDBY HINT — visible only before boot ═══ */}
-      {!booted && (
-        <div className="standby-hint">
-          <span className="standby-text">Say "Hey Jarvis" to begin</span>
-          <span className="standby-sub">or press Enter</span>
-        </div>
-      )}
+      <TitleBar />
 
       {/* ═══ HUD LAYER ═══ */}
       <div className={`hud-layer ${isIdle ? 'idle-hud' : ''}`}>
@@ -117,15 +97,20 @@ export default function MainUI() {
 
         {/* Task Panel */}
         <TaskPanel />
-
-        {/* Command Input — only shows after full boot */}
-        {isFullyBooted && <CommandInput onCommand={handleCommand} />}
       </div>
+
+      {/* ═══ RESULT CARD ═══ */}
+      {isFullyBooted && <HomePanel />}
+      {isFullyBooted && <ResultCard />}
+
+      {/* Command Input — outside the HUD layer, which dims while idle */}
+      {isFullyBooted && <CommandInput onCommand={handleCommand} />}
 
       {/* ═══ NOTIFICATIONS ═══ */}
       <Notifications />
 
       {/* ═══ FIX 6: CONFIRMATION DIALOG — blocks UI for destructive commands ═══ */}
+      <SettingsPanel />
       <ConfirmationDialog />
     </div>
   );

@@ -3,6 +3,24 @@ import time
 import pyautogui
 
 
+def _typing_window() -> str | None:
+    """Bring the user's own window forward: approving the request put the assistant in front."""
+    from capabilities.personal import awareness
+    window = awareness.front_window()
+    if window is None or not awareness.bring_forward(window[0]):
+        return None
+    return window[1]
+
+
+def _paste(text: str) -> None:
+    import pyperclip
+    previous = pyperclip.paste()
+    pyperclip.copy(text)
+    pyautogui.hotkey("ctrl", "v")
+    time.sleep(0.3)
+    pyperclip.copy(previous)
+
+
 def handle_dictation(target: str, prompt: str) -> str:
     """
     Handles universal dictation mode using real hardware typing.
@@ -38,8 +56,14 @@ def handle_dictation(target: str, prompt: str) -> str:
 
     try:
         # Brief pause to ensure the user's focus is on the right window
-        time.sleep(1)
-        pyautogui.write(payload, interval=0.01)
-        return "I have typed your dictation payload."
+        window = _typing_window()
+        if window is None:
+            return "ERROR: There is no open window to type into. Open an app such as Notepad first."
+        time.sleep(0.4)
+        if payload.isascii():
+            pyautogui.write(payload, interval=0.01)
+        else:
+            _paste(payload)  # simulated keys silently drop accents, dashes and other scripts
+        return f"I have typed that into {window}."
     except Exception as e:
-        return f"Failed to simulate typing: {e}"
+        return f"ERROR: Failed to simulate typing: {e}"

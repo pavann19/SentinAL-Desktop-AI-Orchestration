@@ -22,7 +22,7 @@ from datetime import datetime
 import pyautogui
 
 from agentic_core.memory_hook import MemoryManager
-from agentic_core.validator import validate_sandbox
+from agentic_core.validator import protected_deletion_reason, validate_sandbox
 from capabilities.developer.dependency_installer import npm_install, pip_install
 from capabilities.developer.scaffolding import scaffold_project
 from capabilities.system.gui_resolver import resolve_element
@@ -104,6 +104,43 @@ def _expand_shell_paths(command: str) -> str:
         return value
 
     return re.sub(r'%([^%]+)%', expand, command)
+
+
+def _converse(question: str) -> str | None:
+    """A short spoken reply, or None when no model answers. It never performs an action."""
+    from agentic_core import dialogue
+    from agentic_core.processor import _get_routing_llm
+    from capabilities.personal import profile
+
+    turns = [turn for turn in dialogue.recent() if turn["reply"]]
+    data, facts = profile.load(), profile.matching(question, 4)
+    known = [f"Address the user as {profile.address()}, at most once per reply."]
+    if data.get("city"):
+        known.append(f"They are in {data['city']}.")
+    if facts:
+        known.append("They told you: " + "; ".join(facts) + ".")
+    now = datetime.now().strftime("%A %d %B %Y, %I:%M %p")  # noqa: DTZ005 (the user's clock)
+    system = (
+        "You are Jarvis, the voice of SentinAL, an assistant on the user's Windows PC: calm, capable, warm, with a "
+        f"little dry wit. It is {now}. {' '.join(known)} "
+        "Reply in one to three natural spoken sentences, without markdown or lists. You can open, close and switch "
+        "apps, control volume and brightness, read the screen, find files, check the PC, tell the weather and news, "
+        "search the web, set reminders and remember facts; risky actions need approval. "
+        "This reply is conversation only: never say that you performed an action, and say so "
+        "plainly when you do not know something or it may have changed since your training."
+    )
+    messages = [("system", system)]
+    for turn in turns:
+        messages += [("human", turn["user"]), ("ai", turn["reply"])]
+    messages.append(("human", question))
+    try:
+        # The privacy check must see everything that would be sent.
+        reply = _get_routing_llm("\n".join(text for _, text in messages[1:]) + "\n" + " ".join(facts),
+                                 "Conversation").invoke(messages)
+        return str(reply.content).strip() or None
+    except Exception as exc:
+        _logger.warning(f"Conversation model unavailable: {type(exc).__name__}")
+        return None
 
 
 def _is_safe_command(command: str) -> bool:
@@ -210,6 +247,8 @@ def execute_pipeline(validated_steps: list, cancel_event=None, *, allow_repair=T
                     # Use the most capable LLM for code generation
                     llm = BrainConfig.get_routed_llm(prompt_val, "CodeAct", max_tokens=2048)
                     result_msg = generate_and_run(prompt_val, llm)
+                    if result_msg.startswith(("ERROR", "CodeAct:")):
+                        return f"ERROR Step {index+1}: {re.sub(r'^(?:ERROR|CodeAct): *', '', result_msg)}"
                     
                     master_stdout_buffer += f"CodeAct Execution:\n{result_msg}\n"
                     # Fix (ruff F821): `SESSION_MEMORY` was referenced here but never
@@ -241,6 +280,9 @@ def execute_pipeline(validated_steps: list, cancel_event=None, *, allow_repair=T
                 elif intent == "SchedulerIntent":
                     from capabilities.system.scheduler import handle_scheduler
                     step_result = handle_scheduler(target, step.get("prompt", ""))
+                elif intent == "PersonalSkillIntent":
+                    from capabilities.personal import skills
+                    step_result = skills.run(step.get("action", ""), target, step.get("prompt", ""), step.get("content", ""))
                 elif intent == "MediaControlIntent":
                     from capabilities.system.media_control import handle_media_control
                     step_result = handle_media_control(target, step.get("prompt", ""))
@@ -285,7 +327,7 @@ def execute_pipeline(validated_steps: list, cancel_event=None, *, allow_repair=T
 
                     if not launched:
                         return f"ERROR Step {index+1}: Failed to launch '{target}' after {max_launch_retries} attempts."
-                    step_result = f"I have launched {target}."
+                    step_result = f"I have launched {'calculator' if target.lower() == 'calc' else target}."
 
                 # ── 2. WebNavigationIntent ──────────────────────────────────────────
                 elif intent == "WebNavigationIntent":
@@ -530,6 +572,16 @@ def execute_pipeline(validated_steps: list, cancel_event=None, *, allow_repair=T
                                     time.sleep(1.0)
                                     continue  # Move to the next command in the chain
 
+                                from agentic_core import trial
+                                new_item = trial.creates(cmd)
+                                if new_item or trial.needs_sandbox(cmd):
+                                    verdict = (trial.rehearse_create(*new_item) if new_item else
+                                               trial.try_code(cmd, cwd=current_cwd, seconds=300 if is_visible_install else 30))
+                                    if not verdict.ok:
+                                        return f"ERROR Step {index+1}.{action_idx+1}: {verdict.refusal()}"
+                                    if cancel_event and cancel_event.is_set():
+                                        return _CANCELLATION_MESSAGE
+
                                 if is_visible_install:
                                     # This is the GeneralizedOSIntent raw-shell path (a literal
                                     # "npm install ..." etc. command extracted from the request).
@@ -647,7 +699,9 @@ def execute_pipeline(validated_steps: list, cancel_event=None, *, allow_repair=T
                                             return (f"ERROR Step {index+1}.{action_idx+1}: Command failed "
                                                     f"(exit code {process.returncode}): {detail}")
                                         if step_stdout: print(f"      [Progress] {step_stdout.strip()[:100]}...")
-                                        master_stdout_buffer += (step_stdout or "")
+                                        # Its fixed success line adds nothing to the step's own reply.
+                                        if not cmd.startswith("fsutil file createnew "):
+                                            master_stdout_buffer += (step_stdout or "")
 
                                         # ── AUTO VISUAL CONFIRMATION for folder creation ──
                                         # If the user just created a folder with mkdir/md,
@@ -751,15 +805,23 @@ def execute_pipeline(validated_steps: list, cancel_event=None, *, allow_repair=T
                     # Resolve absolute path and shield against system-level blocks
                     full_path = os.path.abspath(os.path.join(os.getcwd(), target)) if not os.path.isabs(target) else os.path.abspath(target)
 
+                    protected = protected_deletion_reason(full_path)
+                    if protected:
+                        return f"ERROR Step {index+1}: {protected}"
+
                     if not validate_sandbox(full_path):
                         return f"ERROR Step {index+1}: Sandbox Violation — Attempted to delete protected system path."
 
-                    if os.path.exists(full_path):
-                        if os.path.isdir(full_path):
-                            shutil.rmtree(full_path)
-                        else:
-                            os.remove(full_path)
-                        print(f"[Executor] Deleted: {full_path}")
+                    if os.path.lexists(full_path):
+                        from agentic_core import trial
+                        verdict = trial.rehearse_delete(full_path)
+                        if not verdict.ok:
+                            return f"ERROR Step {index+1}: {verdict.refusal()}"
+                        authorize_action(step)
+                        kept = trial.recycle(full_path)
+                        print(f"[Executor] Deleted: {full_path} (in the Recycle Bin: {kept})")
+                        if not kept:
+                            step_result = f"Deleted {os.path.basename(full_path)}. Windows did not keep it in the Recycle Bin."
                     else:
                         print(f"[Executor] Skip: Path {full_path} not found.")
 
@@ -789,9 +851,17 @@ def execute_pipeline(validated_steps: list, cancel_event=None, *, allow_repair=T
 
                 # ── 6. ConversationalIntent ─────────────────────────────────────────
                 elif intent == "ConversationalIntent":
-                    message = step.get("message", "I'm here and ready to assist you.")
                     print("[Executor] ConversationalIntent — logging AI message.")
-                    step_result = message
+                    question = str(step.get("prompt", "") or "").strip()
+                    if step.get("message"):
+                        step_result = step["message"]
+                    elif question:
+                        step_result = _converse(question)
+                        if step_result is None:
+                            return (f"ERROR Step {index+1}: I couldn't answer that because no language model "
+                                    "is reachable. Check the internet connection or start Ollama.")
+                    else:
+                        step_result = "I'm here and ready to assist you."
 
                 # ── 6.5. ContinuationIntent ──────────────────────────────────────────
                 # Fix: this intent was reachable via the router (see the router.py
@@ -805,7 +875,10 @@ def execute_pipeline(validated_steps: list, cancel_event=None, *, allow_repair=T
                 # user's prompt explicitly contains 'continue'...").
                 elif intent == "ContinuationIntent":
                     print("[Executor] ContinuationIntent — retrieving prior context.")
-                    prior_context = memory.get_context_for_prompt(limit=1)
+                    from agentic_core import dialogue
+                    last = dialogue.recent(1)
+                    prior_context = (f"User: {last[0]['user']}\nYou: {last[0]['reply']}" if last
+                                     else memory.get_context_for_prompt(limit=1))
 
                     if not prior_context:
                         step_result = "There's nothing recent for me to continue — what would you like me to do?"
@@ -834,7 +907,7 @@ def execute_pipeline(validated_steps: list, cancel_event=None, *, allow_repair=T
                     process_target = step.get("target", "").strip()
 
                     if action == "list":
-                        procs = list_processes(name_filter=process_target)
+                        procs = list_processes(name_filter=process_target, with_memory=True)
                         if not procs:
                             step_result = (
                                 f"No processes matching '{process_target}' found."
@@ -851,6 +924,9 @@ def execute_pipeline(validated_steps: list, cancel_event=None, *, allow_repair=T
                             step_result = "ERROR: No process name or PID specified for kill."
                         else:
                             step_result = kill_process(process_target)
+                    elif action == "close":
+                        from capabilities.system.process_manager import close_app
+                        step_result = close_app(process_target)
                     else:
                         step_result = f"Unknown ProcessManagementIntent action '{action}'. Use 'list' or 'kill'."
 
@@ -908,7 +984,8 @@ def execute_pipeline(validated_steps: list, cancel_event=None, *, allow_repair=T
                                 timestamp=datetime.now().isoformat(),  # noqa: DTZ005 (local log, see other DTZ005 notes in this file)
                                 intent=intent,
                                 target=target,
-                                result=str(step_result)[:200],
+                                # This history is later sent to a model, so private text stays out of it.
+                                result="(private)" if intent == "PersonalSkillIntent" else str(step_result)[:200],
                                 platform=step.get("value", ""),
                             )
                         except Exception as e:

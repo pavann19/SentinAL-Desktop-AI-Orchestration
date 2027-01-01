@@ -132,10 +132,10 @@ class TestSchedulerNeverFabricatesAPromise:
         assert "i will remind" not in result
         assert "remind you" not in result
 
-    def test_timed_reminder_never_claims_active_notification(self, isolated_memory):
+    def test_timed_reminder_states_when_it_will_not_be_delivered(self, isolated_memory):
         result = handle_scheduler("", "remind me to submit the thesis tomorrow at 9am").lower()
         assert "i will remind" not in result
-        assert "don't yet send active notifications" in result
+        assert "as long as sentinal is running" in result
 
     def test_no_description_reports_failure_honestly(self, isolated_memory):
         result = handle_scheduler("", "")

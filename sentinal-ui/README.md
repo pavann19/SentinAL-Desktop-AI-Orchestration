@@ -19,6 +19,18 @@ npm run electron:dev
 
 Launching Electron can start real desktop/voice services; use a supervised test environment.
 
+## Everyday use
+
+```powershell
+npm run app
+```
+
+This opens the source checkout with the built interface: no terminal or developer server has to stay open, and the interface is rebuilt by itself after a source change. The desktop shortcut can run `node_modules\electron\dist\electron.exe "<this folder>" --built`.
+
+- `Ctrl+Alt+J` calls SentinAL up as a small window from any program, and puts it away again (another shortcut is used if this one is taken).
+- **Hide** or closing the window keeps it running, so reminders and "Hey Jarvis" still work. Quit from its icon near the clock.
+- **Settings** holds the name, city, briefing time, voice, suggestions and starting with Windows (off by default, starts hidden).
+
 ## Checks
 
 ```powershell

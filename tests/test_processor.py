@@ -3,6 +3,7 @@ import os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import unittest
+from unittest.mock import patch
 from agentic_core.processor import extract_intent
 
 class TestProcessor(unittest.TestCase):
@@ -24,8 +25,9 @@ class TestProcessor(unittest.TestCase):
         self.assertEqual(steps[0]["intent"], "ConversationalIntent")
 
     def test_good_morning_returns_conversational(self):
-        """'good morning' must return ConversationalIntent via greeting bypass."""
-        steps = extract_intent("good morning")
+        """'good morning' is a greeting once the day's briefing has been given."""
+        with patch("capabilities.personal.skills._briefing_due", return_value=False):
+            steps = extract_intent("good morning")
         self.assertEqual(steps[0]["intent"], "ConversationalIntent")
 
     def test_time_fast_path(self):

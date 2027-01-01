@@ -172,10 +172,26 @@ def terminate_tree(process):
         pass
 
 
-def worker(store, once=False):
+def parent_process(pid):
+    try:
+        return psutil.Process(pid) if pid else None
+    except psutil.Error:
+        return None
+
+
+def worker(store, once=False, parent_pid=None):
+    # A worker started by the assistant ends with it, even if the assistant was killed.
+    # The optional logon task passes no parent and keeps running.
+    parent = parent_process(parent_pid)
+
+    def orphaned():
+        return bool(parent_pid) and (parent is None or not parent.is_running())
+
     with InstanceLock(store.root / 'worker.lock'):
         store.recover()
         while True:
+            if orphaned():
+                return
             sample = resources()
             with store.db() as db:
                 db.execute('INSERT INTO observations VALUES(?,?,?,?)',
@@ -206,7 +222,7 @@ def worker(store, once=False):
                         # before launching, activity/pressure checked during execution.
                         sample = resources()
                         activity = store.get('activity', {})
-                        if (store.get('mode') != 'running' or sample['idle_seconds'] < 300
+                        if (orphaned() or store.get('mode') != 'running' or sample['idle_seconds'] < 300
                             or sample['available_bytes'] < LIMITS['min_free_bytes']
                             or sample['cpu_percent'] >= 30 or activity.get('busy', True)
                             or time.time() - activity.get('at', 0) > 15
@@ -227,7 +243,10 @@ def worker(store, once=False):
                                    (interrupted or 'worker subprocess failed', job['id']))
             if once:
                 return
-            time.sleep(60)
+            for _ in range(20):
+                if orphaned():
+                    return
+                time.sleep(3)
 
 
 def main():
@@ -235,6 +254,7 @@ def main():
     parser.add_argument('--data', type=Path, required=True)
     parser.add_argument('--job')
     parser.add_argument('--once', action='store_true')
+    parser.add_argument('--parent', type=int)
     args = parser.parse_args()
     # Logon tasks do not inherit the backend environment. Read only the model
     # setting, never populate the worker environment with application API keys.
@@ -250,7 +270,7 @@ def main():
         job_entry(store, args.job)
     else:
         try:
-            worker(store, args.once)
+            worker(store, args.once, args.parent)
         except RuntimeError as exc:
             if str(exc) != 'learning worker already running':
                 raise

@@ -93,7 +93,7 @@ class TestExtractValidateExecute:
         mock_get_llm.return_value = make_llm_mock(
             '[{"intent": "GeneralizedOSIntent", "actions": [{"type": "shell", "payload": "dir && del /f c:\\\\users"}]}]'
         )
-        from dispatch_support import execute_confirmed_pipeline as execute_pipeline
+        from tests.dispatch_support import execute_confirmed_pipeline as execute_pipeline
 
         from agentic_core.processor import extract_intent
         from agentic_core.validator import validate_steps

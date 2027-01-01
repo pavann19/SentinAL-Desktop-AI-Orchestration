@@ -30,15 +30,78 @@ def local_model():
     global _local_model
     # Caller owns _local_lock, so one model and one decode at a time.
     if _local_model is None:
-        from faster_whisper import WhisperModel
+        from config.light_imports import whisper_model
+        WhisperModel = whisper_model()
         from faster_whisper.utils import download_model
         model_id = os.getenv('SENTINAL_WHISPER_MODEL', 'small.en')
         try:
             cached = download_model(model_id, local_files_only=True)
-            _local_model = WhisperModel(cached, device='cpu', compute_type='int8', cpu_threads=4)
+            _local_model = WhisperModel(cached, device='cpu', compute_type='int8',
+                                        cpu_threads=max(4, min(8, (os.cpu_count() or 8) // 2)))
+            _use_short_windows()
         except (OSError, ValueError):
             raise RuntimeError('Local voice model unavailable. Run scripts/prepare_voice_model.py before listening.') from None
     return _local_model
+
+
+SHORT_WINDOW = 1000   # 10 s in Whisper's 10 ms steps; much shorter and it repeats itself
+_window = 3000
+
+
+def _use_short_windows() -> None:
+    """Whisper pads every clip to 30 s and spends most of its time on the padding.
+
+    faster-whisper has no setting for it, so its padding step is replaced. If a later version
+    drops that step, recognition simply works at the old speed.
+    """
+    import faster_whisper.transcribe as module
+    original = getattr(module, 'pad_or_trim', None)
+    if original is None or getattr(original, 'short', False):
+        return
+
+    def pad(array, length=3000, **options):
+        return original(array, min(length, _window), **options)
+    pad.short = True
+    module.pad_or_trim = pad
+
+
+def _names() -> str:
+    """Names worth expecting. Only names: a whole phrase here could be 'heard' in noise."""
+    names = ['Jarvis', 'SentinAL', 'Chrome', 'Notepad', 'Spotify', 'YouTube', 'WhatsApp']
+    try:
+        from capabilities.personal import profile
+        data = profile.load()
+        names += [str(data[key]) for key in ('city', 'name') if data.get(key)]
+    except Exception as exc:
+        print(f'[STT] Names not added: {type(exc).__name__}')
+    return ', '.join(names)
+
+
+def _decode(audio, window: int) -> list:
+    global _window
+    _window = window
+    try:
+        segments, _ = local_model().transcribe(audio, language='en', beam_size=2,
+                                              temperature=0, condition_on_previous_text=False,
+                                              vad_filter=True, no_speech_threshold=0.6,
+                                              max_new_tokens=int(24 + len(audio) / 16000 * 8),
+                                              hotwords=_names())
+        # faster-whisper returns a lazy generator: consume it on this worker.
+        return list(segments)
+    finally:
+        _window = 3000
+
+
+def _repeats(segments) -> bool:
+    return any(isinstance(ratio := getattr(segment, 'compression_ratio', 0), (int, float)) and ratio > 2.4 for segment in segments)
+
+
+def warm() -> None:
+    """Load the model and run it once, so the first request is not the slow one."""
+    try:
+        recognize_local(b'\0\0' * 16000)
+    except RuntimeError as exc:
+        print(f'[STT] {exc}')
 
 
 def recognize_local(pcm: bytes, rate: int = 16000) -> dict:
@@ -52,11 +115,10 @@ def recognize_local(pcm: bytes, rate: int = 16000) -> dict:
         audio = resample_poly(audio, 16000 // divisor, rate // divisor)
     started = time.monotonic()
     with _local_lock:
-        segments, _ = local_model().transcribe(audio, language='en', beam_size=5,
-                                              temperature=0, condition_on_previous_text=False,
-                                              vad_filter=True, no_speech_threshold=0.6,
-                                              hotwords='Jarvis, SentinAL, Chrome, Notepad')
-        # faster-whisper returns a lazy generator: consume it on this worker.
+        short = max(SHORT_WINDOW, (int(len(audio) / 160) + 101) // 2 * 2)
+        segments = _decode(audio, min(short, 3000))
+        if _repeats(segments):
+            segments = _decode(audio, 3000)
         accepted = [segment.text.strip() for segment in segments
                     if segment.no_speech_prob < 0.6 and segment.avg_logprob >= -1.0]
     return {'provider': 'local', 'text': ' '.join(accepted).strip(),

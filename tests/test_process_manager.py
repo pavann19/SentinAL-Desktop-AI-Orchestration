@@ -12,56 +12,36 @@ from unittest.mock import patch, MagicMock
 from capabilities.system.process_manager import list_processes, kill_process
 
 
-_TASKLIST_CSV = (
-    '"notepad.exe","1234","Console","1","10,000 K"\r\n'
-    '"chrome.exe","5678","Console","1","250,000 K"\r\n'
-)
+_ROWS = [("notepad.exe", 1234), ("chrome.exe", 5678)]
+_RUNNING = "capabilities.system.process_manager._running"
 
 
 class TestListProcesses:
 
-    @patch("subprocess.run")
-    def test_no_filter_returns_all_processes(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=0, stdout=_TASKLIST_CSV, stderr="")
+    @patch(_RUNNING, return_value=_ROWS)
+    def test_no_filter_returns_all_processes(self, _):
         result = list_processes()
-        assert len(result) == 2
-        assert result[0]["name"] == "notepad.exe"
-        assert result[0]["pid"] == 1234
+        assert [(item["name"], item["pid"]) for item in result] == _ROWS
+        assert result.available
 
-    @patch("subprocess.run")
-    def test_filter_matches_substring_case_insensitive(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=0, stdout=_TASKLIST_CSV, stderr="")
-        result = list_processes("CHROME")
-        assert len(result) == 1
-        assert result[0]["name"] == "chrome.exe"
+    @patch(_RUNNING, return_value=_ROWS)
+    def test_filter_matches_substring_case_insensitive(self, _):
+        assert [item["name"] for item in list_processes("CHROME")] == ["chrome.exe"]
 
-    @patch("subprocess.run")
-    def test_filter_no_match_returns_empty(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=0, stdout=_TASKLIST_CSV, stderr="")
+    @patch(_RUNNING, return_value=_ROWS)
+    def test_filter_no_match_returns_empty(self, _):
         result = list_processes("nonexistent_app")
-        assert result == []
+        assert result == [] and result.available
 
-    @patch("subprocess.run")
-    def test_tasklist_failure_returns_empty_list(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=1, stdout="", stderr="access denied")
+    @patch(_RUNNING, side_effect=OSError("access denied"))
+    def test_failure_returns_empty_list_marked_unavailable(self, _):
         result = list_processes()
-        assert result == []
+        assert result == [] and not result.available
 
-    @patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="tasklist", timeout=10))
-    def test_timeout_returns_empty_list(self, mock_run):
-        result = list_processes()
-        assert result == []
+    def test_memory_is_reported_when_asked_for(self):
+        own = [item for item in list_processes(with_memory=True) if item["pid"] == os.getpid()]
+        assert own and own[0]["mem_kb"].endswith(" K")
 
-    @patch("subprocess.run", side_effect=RuntimeError("boom"))
-    def test_unexpected_exception_returns_empty_list(self, mock_run):
-        result = list_processes()
-        assert result == []
-
-    @patch("subprocess.run")
-    def test_malformed_row_skipped(self, mock_run):
-        mock_run.return_value = MagicMock(returncode=0, stdout='"tooshort","1"\r\n', stderr="")
-        result = list_processes()
-        assert result == []
 
 
 class TestKillProcess:

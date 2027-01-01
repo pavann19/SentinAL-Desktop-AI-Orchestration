@@ -18,6 +18,7 @@ class TaskManager:
         self._initialized = False
         self.MAX_QUEUE_SIZE = int(os.getenv("TASK_QUEUE_MAX", "20"))
         self.active_tasks = {} # Track id -> websocket
+        self.speaking = False  # The work is done and only the answer is being read aloud
 
 
     def start(self):
@@ -29,6 +30,9 @@ class TaskManager:
             self._initialized = True
             print(f"[TaskManager] Centralized Execution Queue started (Capacity: {self.MAX_QUEUE_SIZE}).")
 
+
+    def has_waiting(self) -> bool:
+        return self.queue is not None and not self.queue.empty()
 
     async def submit_task(self, prompt: str, websocket, process_func):
         """
@@ -54,6 +58,10 @@ class TaskManager:
         }
         await self.queue.put(task_data)
         self.active_tasks[task_id] = task_data
+        if self.speaking:
+            # A new request should not wait for the last answer to be read out. Only the voice
+            # is stopped: the finished task ends normally, and running work is never touched.
+            self.cancel_event.set()
         print(f"[TaskManager] QUEUED: {task_id[:8]} - '{prompt}'")
         return task_id
 
@@ -63,6 +71,7 @@ class TaskManager:
             task_data = await self.queue.get()
             self.current_task_id = task_data["id"]
             self.cancel_event.clear()
+            self.speaking = False
             
             print(f"[TaskManager] RUNNING: {self.current_task_id[:8]}")
             

@@ -119,6 +119,29 @@ class PrivacyRouter:
             r'\b(?:token|api[_ -]?key|secret)\s*[:=]\s*\S+',
         ]
 
+    def _is_secret(self, text: str) -> bool:
+        lowered = text.lower()
+        return (self.sensitive_terms.search(lowered) is not None
+                or any(keyword in lowered for keyword in self.pii_keywords)
+                or any(re.search(pattern, text) for pattern in self.pii_patterns)
+                or any(re.search(pattern, text, re.IGNORECASE) for pattern in self.credential_patterns))
+
+    def without_secrets(self, text: str) -> str:
+        """Text the user allows to be shared, minus lines holding personal identifiers or credentials.
+
+        Unlike analyze(), ordinary words such as "documents" or "format" are not a reason to
+        withhold anything: the user has already agreed to share this source."""
+        kept, label = [], False
+        for piece in re.split(r"(\n|; )", text):
+            if piece in {"\n", "; "} or not piece.strip():
+                kept.append(piece)
+                continue
+            secret = self._is_secret(piece)
+            # "Password:" on one line is usually followed by the password on the next.
+            kept.append("[kept private]" if secret or label else piece)
+            label = secret and piece.rstrip().endswith((":", "=", "-"))
+        return "".join(kept)
+
     def analyze(self, query: str) -> dict:
         """
         Analyzes the string against all privacy rules.

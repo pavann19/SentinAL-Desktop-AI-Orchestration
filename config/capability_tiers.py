@@ -57,6 +57,8 @@ INTENT_TIERS: dict[str, str] = {
     "GeneralizedOSIntent": T3,        # can run arbitrary shell + GUI actions per its own docstring
     "ProcessManagementIntent": T3,    # default (kill) — terminating a process can lose unsaved work
 
+    "PersonalSkillIntent": T3,        # default for an unlisted action; the real ones are below
+
     # Never reaches the broker in practice (validator/pipeline rejects it first),
     # assigned defensively.
     "UnknownIntent": T3,
@@ -71,13 +73,30 @@ INTENT_TIERS: dict[str, str] = {
 # strips step["action"] before lookup; anything not listed falls back to
 # INTENT_TIERS[intent].
 ACTION_TIER_OVERRIDES: dict[str, dict[str, str]] = {
-    # "list" is read-only; "kill" is the T3 default.
+    # "list" is read-only; "kill" is the T3 default. "close" only asks an everyday
+    # app's window to close, so the app can still prompt about unsaved work.
     "ProcessManagementIntent": {
         "list": T0,
+        "close": T1,
     },
     # "list" is read-only; add/cancel keep the T1 default.
     "SchedulerIntent": {
         "list": T0,
+    },
+    # Read-only skills are T0. The rest change only the assistant's own notes, or something
+    # visible that the user can undo at once (brightness, front window, a locked screen).
+    "PersonalSkillIntent": {
+        **dict.fromkeys(("status", "battery", "activity", "screen", "clipboard", "weather", "clock", "calendar", "news", "briefing",
+                         "recall", "find_file", "help", "routines", "goals", "read_aloud", "past_answers", "waiting", "ai_status", "storage"), T0),
+        **dict.fromkeys(("remember", "forget", "set_name", "set_city", "focus", "brightness", "lock", "open_file",
+                         "save_routine", "delete_routine", "quiet", "briefing_time",
+                         "save_document", "goal_done", "goal_stop", "suggestions", "save_answer", "drop_waiting", "voice"), T1),
+        # The user finishes these: they press Send or Save themselves.
+        **dict.fromkeys(("draft_email", "book_event"), T1),
+        # Ordinary controls of an app whose use was approved; the skill refuses anything else.
+        "app_act": T1,
+        # Work that continues by itself, entering an app, and buttons such as Send or Delete.
+        **dict.fromkeys(("start_goal", "revise_goal", "use_app", "app_risky", "erase_answers"), T3),
     },
 }
 

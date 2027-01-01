@@ -2,6 +2,12 @@ import os
 import re
 import warnings
 
+# Only the PyTorch encoder is used. Without these, transformers also imports TensorFlow
+# when it happens to be installed, which can add a minute or more to the first command.
+os.environ.setdefault("USE_TF", "0")
+os.environ.setdefault("USE_FLAX", "0")
+os.environ.setdefault("TRANSFORMERS_NO_TF", "1")
+
 import numpy as np
 
 # Suppress huggingface warnings about symlinks

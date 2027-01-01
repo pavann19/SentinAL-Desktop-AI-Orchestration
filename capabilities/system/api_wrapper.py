@@ -191,7 +191,8 @@ def _derive_expected_state(step: dict) -> dict | None:
         request = f"{step.get('prompt', '') or ''} {target}".lower()
         if "screenshot" not in request:
             return None
-        desktop = os.path.join(os.path.expanduser("~"), "Desktop")
+        from config.paths import known_folder
+        desktop = known_folder("Desktop") or os.path.join(os.path.expanduser("~"), "Desktop")
         return {
             "glob_recent": os.path.join(desktop, "SentinAL_Screenshot_*.png"),
             "within_seconds": 120,
@@ -241,17 +242,15 @@ def _derive_expected_state(step: dict) -> dict | None:
     # handler actually searches with.
     if intent == "SchedulerIntent":
         from capabilities.system.scheduler import (
-            _CANCEL_TRIGGERS,
-            _LIST_TRIGGERS,
             _cancel_keyword,
             _clean_description,
+            request_kind,
         )
-        prompt_text = str(step.get("prompt", "") or "").lower()
-
-        if any(trigger in prompt_text for trigger in _LIST_TRIGGERS):
+        kind = request_kind(str(step.get("prompt", "") or ""))
+        if kind == "list":
             return None
 
-        if any(trigger in prompt_text for trigger in _CANCEL_TRIGGERS):
+        if kind == "cancel":
             keyword = _cancel_keyword(target, step.get("prompt", "") or "")
             return {"task_cancelled": keyword} if keyword else None
 
@@ -326,8 +325,13 @@ def _paths_for_step(step: dict) -> list[str]:
 
 async def process_command(prompt: str, *, autonomous: bool = False,
                           confirm_token: str | None = None, owner: str = 'local',
-                          cancel_event=None) -> dict[str, Any]:
+                          cancel_event=None, given_steps: list | None = None,
+                          always_confirm: bool = False, internal: bool = False) -> dict[str, Any]:
     """Route a request through validation, exact-action confirmation and observed execution.
+
+    internal marks one action of a larger goal (agentic_core/agent.py): it is not itself a
+    conversation turn. given_steps are that action's exact steps, and always_confirm asks
+    the user even where the tier alone would not.
 
     Autonomous T2/T3 actions are denied. An approval runs the saved plan that was
     reviewed, for the same requester, and never repairs or replans it. Resolved
@@ -345,8 +349,18 @@ async def process_command(prompt: str, *, autonomous: bool = False,
     )
     from agentic_core.processor import extract_intent
 
+    if confirm_token is not None and not internal and not autonomous:
+        from agentic_core import agent
+        if agent.is_paused(confirm_token):
+            resumed = await agent.resume(confirm_token, prompt, cancel_event=cancel_event, owner=owner)
+            if resumed["execution"] != "PendingConfirmation":
+                _remember_interaction(prompt, resumed, "", autonomous)
+            return resumed
+
     # 1. Initialize output structure
     _t0 = time.monotonic()
+    meaning = prompt  # the request with words like "it" filled in
+    busy = None  # why the reasoning model could not take a request that needs it
     output: dict[str, Any] = {
         "input": prompt,
         "steps": [],
@@ -370,11 +384,55 @@ async def process_command(prompt: str, *, autonomous: bool = False,
                                   response="Unresolved tool-result arguments require a concrete plan and fresh review.")
                     return output
                 output["confirmation"] = "provided"
+            elif given_steps is not None:
+                steps = given_steps  # chosen by the agent; every check below still applies
             else:
+                from agentic_core import dialogue
+                more = not autonomous and dialogue.accepts_offer(prompt)
+                offered = None if autonomous or internal else dialogue.answers_proposal(prompt)
+                if offered == "":
+                    output.update(validation="Approved", execution="Success", response="Of course. I'll leave it.")
+                    _remember_interaction(prompt, output, "", autonomous)
+                    return output
+                if offered:
+                    from agentic_core import agent
+                    reasoned = await agent.pursue(offered, cancel_event=cancel_event, owner=owner, said=prompt, suggested=True)
+                    if reasoned is None:
+                        output.update(validation="Error", execution="Error",
+                                      response=agent.busy_message() or "My reasoning model isn't answering just now. Please ask me again in a minute.")
+                        return output
+                    if reasoned["execution"] != "PendingConfirmation":
+                        _remember_interaction(prompt, reasoned, offered, autonomous)
+                    return reasoned
+                if not autonomous and not more and not internal:
+                    from agentic_core import agent, answers, waiting
+                    fresh = answers.FRESH.match(prompt)
+                    meaning = dialogue.resolve(prompt[fresh.end():] if fresh else prompt, use_model=False)
+                    # "Again" means the answer was not enough, so it is worked out anew.
+                    if not fresh and meaning == prompt and await asyncio.to_thread(agent.wants, meaning):
+                        earlier = answers.reuse(meaning)
+                        if earlier:
+                            _remember_interaction(prompt, earlier, meaning, autonomous)
+                            return earlier
+                    if await asyncio.to_thread(agent.should_handle, meaning):
+                        reasoned = await agent.pursue(meaning, cancel_event=cancel_event, owner=owner, said=prompt)
+                        if reasoned is not None:
+                            if reasoned["execution"] != "PendingConfirmation":
+                                _remember_interaction(prompt, reasoned, meaning, autonomous)
+                            return reasoned
+                    if await asyncio.to_thread(agent.wants, meaning):
+                        busy = agent.busy_message()
+                        kept = waiting.keep(meaning, agent.models.wait_minutes()) if busy else None
+                        if kept:
+                            output.update(validation="Approved", execution="Success", response=kept, failure_category="success", capability_tier="T0", waiting=True)
+                            return output
+                    if meaning == prompt:
+                        meaning = await asyncio.to_thread(dialogue.resolve, prompt)
                 with traced_step("extract_intent", prompt_len=len(prompt)):
                     # Planning loads models and may call one; off the event loop, so the
                     # server keeps answering while it runs.
-                    steps = await asyncio.to_thread(extract_intent, prompt, autonomous=autonomous)
+                    steps = ([{"intent": "ContinuationIntent", "target": prompt}] if more else
+                             await asyncio.to_thread(extract_intent, meaning, autonomous=autonomous))
             if cancel_event is not None and cancel_event.is_set():
                 output["execution"] = "Cancelled"
                 output["response"] = "Mission interrupted by system."
@@ -389,7 +447,9 @@ async def process_command(prompt: str, *, autonomous: bool = False,
             if any(s.get("intent") == "UnknownIntent" for s in steps):
                 output["validation"] = "Error"
                 output["execution"] = "Error"
-                output["response"] = steps[0].get("target", "Extraction failed.")
+                output["response"] = busy or (
+                    steps[0].get("target", "Extraction failed.")
+                    or "I couldn't work that out just now. Please try again in a minute, or say it another way.")
                 return output
 
             from agentic_core.capability_manifest import validate_plan
@@ -401,7 +461,8 @@ async def process_command(prompt: str, *, autonomous: bool = False,
 
             # ── STAGE 2: VALIDATION ──
             with traced_step("validate_steps", step_count=len(steps)):
-                is_valid, validation_msg, _requires_confirm = validate_resolved_steps(steps, prompt)
+                is_valid, validation_msg, _requires_confirm = validate_resolved_steps(
+                    steps, prompt if meaning == prompt else f"{prompt}\n{meaning}")
 
             from agentic_core.capability_broker import grant_all
 
@@ -435,7 +496,8 @@ async def process_command(prompt: str, *, autonomous: bool = False,
             # existing REST callers / the benchmark are unaffected. The
             # autonomous path never reaches here: it already returned Blocked
             # for T2/T3 above.
-            if not autonomous and grant_decision.requires_confirmation and not approved:
+            needs_approval = grant_decision.requires_confirmation or always_confirm
+            if not autonomous and needs_approval and not approved:
                 from agentic_core.confirmation import (
                     REQUIRE_CONFIRMATION,
                     pending_confirmations,
@@ -492,7 +554,7 @@ async def process_command(prompt: str, *, autonomous: bool = False,
                 output["budget"] = goal_observed.get("budget")
                 output["snapshots"] = goal_observed.get("snapshots")
                 output["plan_source"] = _plan_source_of(graph)
-                _remember_interaction(prompt, output)
+                _remember_interaction(prompt, output, meaning, autonomous or internal)
                 _record_procedural_outcome(prompt, graph, output)
                 _record_capability_outcomes(output, _t0)
                 _record_skill_outcome(graph, output)
@@ -518,7 +580,8 @@ async def process_command(prompt: str, *, autonomous: bool = False,
 
             if isinstance(execution_result, str) and execution_result.startswith("ERROR"):
                 output["execution"] = "Failed"
-                output["response"] = execution_result
+                # A simpler path tried a request it was not made for; its error would only confuse.
+                output["response"] = busy if busy and output.get("capability_tier") == "T0" else execution_result
 
             elif observed["failure_category"] in (FAILURE_CATEGORY_POSTCONDITION_MISMATCH, "observation_unavailable"):
                 # The postcondition observer checked real system state after the
@@ -560,7 +623,7 @@ async def process_command(prompt: str, *, autonomous: bool = False,
         output["execution"] = "Error"
         output["response"] = f"Pipeline Integration Error: {e!s}"
 
-    _remember_interaction(prompt, output)
+    _remember_interaction(prompt, output, meaning, autonomous or internal)
     _record_capability_outcomes(output, _t0)
     return output
 
@@ -591,7 +654,14 @@ def _record_capability_outcomes(output: dict, t0: float | None = None) -> None:
         pass
 
 
-def _remember_interaction(prompt: str, output: dict) -> None:
+def _joined_reply(results: list[dict]) -> str:
+    """Every step's short answer, so none is lost; long material from earlier steps is not repeated."""
+    replies = [str(item["result"]).strip() for item in results]
+    kept = [reply for reply in replies[:-1] if len(reply) <= 300 and not reply.startswith("Pipeline successfully")]
+    return " ".join(dict.fromkeys(kept + replies[-1:]))
+
+
+def _remember_interaction(prompt: str, output: dict, meaning: str = "", autonomous: bool = False) -> None:
     """S6 semantic memory: embed this request for retrieval by meaning. No-op
     unless SENTINAL_SEMANTIC_MEMORY_ENABLED; never raises; skips error/blocked
     outcomes so the store isn't polluted with non-events.
@@ -600,6 +670,20 @@ def _remember_interaction(prompt: str, output: dict) -> None:
     ([{intent, target}, ...]) so the planner can be shown how a similar past
     goal was decomposed. Single-step and failed runs record no plan."""
     if output.get("execution") not in ("Success", "Failed"):
+        return
+    from capabilities.personal.skills import PRIVATE
+    private = any(isinstance(step, dict) and step.get("intent") == "PersonalSkillIntent" and step.get("action") in PRIVATE
+                  for step in output.get("steps") or []) or bool((output.get("agent") or {}).get("private"))
+    if not autonomous:
+        from agentic_core import dialogue
+        dialogue.record(prompt, output.get("response", ""), private=private, meaning=meaning,
+                        personal=bool((output.get("agent") or {}).get("personal")))
+        from agentic_core import answers
+        try:
+            answers.record(meaning or prompt, output, depends=bool(dialogue._FOLLOW_UP.search(prompt)))
+        except Exception as exc:
+            print(f"[Answers] Not kept: {type(exc).__name__}")
+    if private:
         return
     try:
         from agentic_core.semantic_memory import remember
@@ -884,6 +968,8 @@ def execute_goal_graph_observed(graph: Any, cancel_event=None, budget: Any = Non
             break
 
     all_completed = graph.is_complete() and not graph.has_failures()
+    if all_completed:
+        overall_response = _joined_reply(results)
     return _finish({
         "validation": "Approved",
         "execution": "Success" if all_completed else "Failed",

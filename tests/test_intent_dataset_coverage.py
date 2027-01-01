@@ -28,7 +28,9 @@ OOD_DATASET_PATH = os.path.join(os.path.dirname(__file__), "..", "eval", "intent
 # UnknownIntent is deliberately not a labeled training target - it's the
 # router's fallback for utterances that don't match any real intent, so a
 # dataset of "examples of UnknownIntent" would be incoherent by definition.
-TRAINABLE_INTENTS = ALLOWLIST_INTENTS - {"UnknownIntent"}
+# PersonalSkillIntent is matched by rules or chosen from a fixed catalogue
+# (capabilities/personal/skills.py), never predicted by the classifier.
+TRAINABLE_INTENTS = ALLOWLIST_INTENTS - {"UnknownIntent", "PersonalSkillIntent"}
 
 # Below this, a stratified 70/15/15 split leaves too few examples per split
 # for the val/test slices to mean anything. Not a hard requirement of the

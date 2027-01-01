@@ -19,8 +19,10 @@ from kokoro_onnx import Kokoro
 # ── Configuration ────────────────────────────────────────────────────────────
 MODEL_PATH  = os.path.join(os.getcwd(), "data", "models", "kokoro-v1.0.onnx")
 VOICES_PATH = os.path.join(os.getcwd(), "data", "models", "voices-v1.0.bin")
-LANG_CODE   = 'en-us'
-VOICE_NAME  = 'af_heart'
+# A calm British male voice. Any Kokoro voice works, for example af_heart (US, female).
+# The first letter of a voice name is its accent: b is British, a is American.
+VOICE_NAME  = os.getenv('SENTINAL_VOICE', 'bm_george')
+LANG_CODE   = 'en-gb' if VOICE_NAME.startswith('b') else 'en-us'
 
 # ── Singleton & Cache ─────────────────────────────────────────────────────────
 import threading
@@ -31,6 +33,7 @@ _tts_playback_lock = threading.Lock()
 
 # Fix 2.2: Bounded LRU cache (max 50 entries) — replaces unbounded `{}` dict
 FAST_PHRASE_CACHE: LRUCache = LRUCache(maxsize=50)
+FIRST_PHRASE, LONGEST_PHRASE = 32, 90   # letters
 
 
 def speak(text: str, speed: float = 1.0, cancel_event=None,
@@ -57,6 +60,22 @@ def speak(text: str, speed: float = 1.0, cancel_event=None,
             _tts_instance.speak(text, speed, cancel_event, mode=mode, pause_duration=pause_duration)
         finally:
             playback_state.end()
+
+
+def warm() -> None:
+    """Load the voice and use it once: its first sentence is slow."""
+    global _tts_instance
+    with _tts_init_lock:
+        if _tts_instance is None:
+            _tts_instance = TTSService()
+    if _tts_instance.kokoro:
+        _tts_instance.kokoro.create("Everything is ready.", voice=_tts_instance.voice, speed=1.0, lang=_tts_instance.lang_code)
+
+
+def keep(phrase: str) -> None:
+    """Make a fixed phrase ahead of time, so it plays at once."""
+    if _tts_instance is not None and _tts_instance.kokoro:
+        _tts_instance.fixed(_tts_instance._sanitize_text(phrase), 1.0)
 
 
 def stop():
@@ -136,19 +155,16 @@ class TTSService:
 
         print(f"[AUDIT] TTS speaking [{mode}]: \"{clean_text[:80]}...\"")
 
+        sentences = self._sentences(clean_text) if mode not in ("FAST", "FIXED") else [clean_text]
+        if len(sentences) > 1:
+            self._speak_in_parts(sentences, speed, cancel_event)
+            return
+
         try:
-            cache_key = (clean_text, speed, self.voice, self.lang_code)
-            if mode == "FAST" and cache_key in FAST_PHRASE_CACHE:
-                samples, sample_rate = FAST_PHRASE_CACHE[cache_key]
+            if mode in ("FAST", "FIXED"):
+                samples, sample_rate = self.fixed(clean_text, speed)
             else:
-                samples, sample_rate = self.kokoro.create(
-                    clean_text,
-                    voice=self.voice,
-                    speed=speed,
-                    lang=self.lang_code
-                )
-                if mode == "FAST":
-                    FAST_PHRASE_CACHE[cache_key] = (samples, sample_rate)
+                samples, sample_rate = self.kokoro.create(clean_text, voice=self.voice, speed=speed, lang=self.lang_code)
 
             if samples is not None and len(samples) > 0:
                 print(f"[AUDIT] TTS playing at {sample_rate}Hz")
@@ -183,6 +199,102 @@ class TTSService:
 
         except Exception as e:
             print(f"[SRE] TTS generation failed: {e}")
+
+    @staticmethod
+    def _sentences(text: str) -> list[str]:
+        """Whole sentences, joining very short ones so the voice does not sound clipped."""
+        parts: list[str] = []
+        for sentence in re.split(r"(?<=[.!?])\s+", text.strip()):
+            if parts and len(parts[-1]) < 25:
+                parts[-1] += " " + sentence
+            elif sentence:
+                parts.append(sentence)
+        # The first sound can only come once its whole piece is made, so the first piece is short. The
+        # next one is made while it plays, which takes about 0.7 of its length, so each may be longer.
+        pieces, limit = [], FIRST_PHRASE
+        for part in parts:
+            for piece in TTSService._phrases(part, limit):
+                pieces.append(piece)
+                limit = max(FIRST_PHRASE, min(LONGEST_PHRASE, TTSService._spoken(piece) * 1.35))
+        return pieces
+
+    @staticmethod
+    def _spoken(text: str) -> int:
+        """Roughly how long it is to say, in letters: "10,379" is a long word."""
+        return len(text) + 4 * len(re.findall(r"\d", text))
+
+    @staticmethod
+    def _phrases(sentence: str, limit: float) -> list[str]:
+        """Break a long sentence where a speaker could breathe."""
+        pieces, rest = [], sentence
+        while TTSService._spoken(rest) > limit * 1.3:
+            marks = [m.end() for m in re.finditer(r"[,;:]\s+", rest)]
+            words = [m.start() + 1 for m in re.finditer(
+                r"\s(?=(?:and|but|or|because|which|while|when|if|so|than|that|by|with|for|from|to|in|on|at|until|before|after)\s)", rest)]
+            words += [m.end() for m in re.finditer(r"\b(?:is|are|was|were|will be|has|have)\s", rest)]
+            places = [at for at in (*marks, *words) if at >= 12 and len(rest) - at >= 6]
+            near = [at for at in places if TTSService._spoken(rest[:at]) <= limit]
+            if not places:
+                break
+            at = max((m for m in near if m in marks), default=0) or (max(near) if near else min(places))
+            pieces.append(rest[:at].strip())
+            rest = rest[at:].strip()
+            limit = min(LONGEST_PHRASE, TTSService._spoken(pieces[-1]) * 1.35)
+        return [*pieces, rest]
+
+    def fixed(self, text: str, speed: float):
+        """A phrase that never changes: made once, then kept on this PC."""
+        key = (text, speed, self.voice, self.lang_code)
+        if key in FAST_PHRASE_CACHE:
+            return FAST_PHRASE_CACHE[key]
+        import hashlib
+
+        import numpy as np
+
+        from config.paths import DATA_DIR
+        path = os.path.join(DATA_DIR, "voice_phrases", hashlib.sha256(repr(key).encode()).hexdigest()[:24] + ".npz")
+        try:
+            with np.load(path) as saved:
+                made = saved["samples"], int(saved["rate"])
+        except (OSError, ValueError, KeyError):
+            made = self.kokoro.create(text, voice=self.voice, speed=speed, lang=self.lang_code)
+            if isinstance(made[0], np.ndarray):
+                try:
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    np.savez(path, samples=made[0], rate=made[1])
+                except OSError as exc:
+                    print(f"[SRE] Voice phrase not kept: {type(exc).__name__}")
+        FAST_PHRASE_CACHE[key] = made
+        return made
+
+    def _speak_in_parts(self, sentences: list[str], speed: float, cancel_event) -> None:
+        """Start speaking after the first sentence is ready, preparing the next one meanwhile."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        def cancelled() -> bool:
+            return cancel_event is not None and cancel_event.is_set()
+
+        def create(sentence):
+            return self.kokoro.create(sentence, voice=self.voice, speed=speed, lang=self.lang_code)
+
+        try:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                upcoming = pool.submit(create, sentences[0])
+                for index in range(len(sentences)):
+                    samples, sample_rate = upcoming.result()
+                    if cancelled():
+                        return
+                    if index + 1 < len(sentences):
+                        upcoming = pool.submit(create, sentences[index + 1])
+                    sd.play(samples, sample_rate)
+                    ends = time.monotonic() + len(samples) / sample_rate + 0.05
+                    while time.monotonic() < ends:
+                        if cancelled():
+                            sd.stop()
+                            return
+                        time.sleep(0.03)
+        except Exception as e:
+            print(f"[SRE] TTS playback failed: {e}")
 
     def stop(self):
         """Mechanically stops the sounddevice audio playback."""

@@ -2,17 +2,18 @@ import { useEffect, useRef } from 'react';
 import useSystemStore from '../../store/useSystemStore';
 
 /* ═══════════════════════════════════════════════════
-   GOVERNANCE LOG / TERMINAL — Bottom Right
+   ACTIVITY — Bottom Right
    ═══════════════════════════════════════════════════ */
 
 export default function Terminal() {
   const { bootPhase, logs } = useSystemStore();
   const scrollRef = useRef(null);
+  const atEnd = useRef(true); // new lines don't pull the reader away from an earlier one
   const awake = bootPhase === 'done';
   const booted = bootPhase === 'done' || bootPhase === 'spinup' || bootPhase === 'fiery' || bootPhase === 'flash';
 
   useEffect(() => {
-    if (scrollRef.current) {
+    if (scrollRef.current && atEnd.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [logs]);
@@ -30,20 +31,20 @@ export default function Terminal() {
         <div className="bracket bracket-br" />
         <div className="bracket bracket-tl" />
 
-        <h2 className="hud-title">GOVERNANCE.LOG</h2>
+        <h2 className="hud-title">Activity</h2>
 
         <div
           ref={scrollRef}
+          className="hud-scroll"
+          tabIndex={0}
+          onScroll={(e) => { const el = e.currentTarget; atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}
           style={{
             fontFamily: 'var(--font-data)',
             fontSize: '0.75rem',
             opacity: 0.85,
             lineHeight: 1.4,
             height: '220px',
-            overflowY: 'hidden',
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'flex-end',
+            overflowY: 'auto',
           }}
         >
           {logs.map((log) => (
@@ -64,7 +65,7 @@ export default function Terminal() {
             </div>
           ))}
           {logs.length === 0 && (
-            <div style={{ color: 'var(--stark-cyan-dim)', fontStyle: 'italic' }}>Awaiting system boot...</div>
+            <div style={{ color: 'var(--stark-cyan-dim)', fontStyle: 'italic' }}>Nothing yet</div>
           )}
         </div>
       </div>

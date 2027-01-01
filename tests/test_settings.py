@@ -16,7 +16,7 @@ class TestBrainConfig:
     @patch.dict(os.environ, {"OLLAMA_MODEL": "test-model"})
     def test_get_local_llm(self, MockChatOllama):
         llm = BrainConfig.get_local_llm(num_predict=123)
-        MockChatOllama.assert_called_once_with(model="test-model", temperature=0, num_predict=123)
+        MockChatOllama.assert_called_once_with(model="test-model", temperature=0, num_predict=123, keep_alive="30m")
         assert llm == MockChatOllama.return_value
 
     # clear=True on both: @patch.dict MERGES into os.environ by default rather

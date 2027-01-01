@@ -17,7 +17,7 @@ export default function SystemHardware() {
         <div className="bracket bracket-tl" />
         <div className="bracket bracket-br" />
 
-        <h2 className="hud-title">SYS.HARDWARE</h2>
+        <h2 className="hud-title">This PC</h2>
 
         {/* Protocol Mode Toggle */}
         <div
@@ -30,24 +30,24 @@ export default function SystemHardware() {
             cursor: 'pointer',
           }}
         >
-          <span className="data-label">PROTOCOL.MODE</span>
+          <span className="data-label">Colour</span>
           <span className="data-value" style={{ color: mode === 'security' ? 'var(--stark-red)' : '#fff' }}>
-            {mode === 'security' ? 'SECURITY' : 'ASSIST'}
+            {mode === 'security' ? 'Red' : 'Blue'}
           </span>
         </div>
 
         <div className="data-row">
-          <span className="data-label">CORE.TEMP</span>
+          <span className="data-label">Temperature</span>
           <DataValue value={temp} fieldKey="temp" format={(v) => v.toFixed(1)} suffix="°C" countUp />
         </div>
         <div className="data-row">
-          <span className="data-label">GPU.LOAD</span>
+          <span className="data-label">Graphics</span>
           <DataValue value={gpu} fieldKey="gpu" suffix="%" countUp />
         </div>
 
         <div style={{ marginTop: '1.5rem' }}>
           <div className="data-row">
-            <span className="data-label">CPU.LOAD</span>
+            <span className="data-label">Processor</span>
             <DataValue value={cpu} fieldKey="cpu" suffix="%" countUp />
           </div>
           <div className="linear-bar">
@@ -61,7 +61,7 @@ export default function SystemHardware() {
 
         <div style={{ marginTop: '1rem' }}>
           <div className="data-row">
-            <span className="data-label">MEM.ALLOC</span>
+            <span className="data-label">Memory</span>
             <DataValue value={ram} fieldKey="ram" suffix="%" countUp />
           </div>
           <div className="linear-bar">

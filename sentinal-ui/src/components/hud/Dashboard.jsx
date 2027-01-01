@@ -10,7 +10,7 @@ import DataValue from '../ui/DataValue';
 
 export default function Dashboard() {
   const { 
-    bootPhase, addNotification,
+    bootPhase,
     envFiles, envDirs, sysUptime, sysThreat, govClearance 
   } = useSystemStore();
   const [filesOpen, setFilesOpen] = useState(false);
@@ -20,7 +20,6 @@ export default function Dashboard() {
   const handleToggleFiles = () => {
     if (!booted) return;
     setFilesOpen(!filesOpen);
-    if (!filesOpen) addNotification('Expanding Project Environment', 'info');
   };
 
   return (
@@ -29,15 +28,15 @@ export default function Dashboard() {
         <div className="bracket bracket-bl" />
         <div className="bracket bracket-tr" />
 
-        <h2 className="hud-title">SYS.DASHBOARD</h2>
+        <h2 className="hud-title">Session</h2>
 
         <div className="data-row">
-          <span className="data-label">🛡 USER CONTEXT</span>
+          <span className="data-label">Access</span>
           <DataValue value={govClearance} fieldKey="govClearance" />
         </div>
 
         <div className="data-row" style={{ marginTop: '0.8rem', cursor: 'pointer' }} onClick={handleToggleFiles}>
-          <span className="data-label">📁 PROJECT ENV</span>
+          <span className="data-label">Project files</span>
           <DataValue value={envFiles} fieldKey="envFiles" format={(v) => `${v} Files`} />
         </div>
 
@@ -58,30 +57,28 @@ export default function Dashboard() {
           textOverflow: 'ellipsis',
           whiteSpace: 'nowrap'
         }}>
-          <div>Mounted Directories/</div>
+          <div>Folders</div>
           {envDirs && envDirs.length > 0 ? envDirs.map((dir, i) => (
             <div key={i} style={{ marginLeft: 15, color: 'var(--stark-cyan)', opacity: 0.8 }}>
               {i === envDirs.length - 1 ? '└──' : '├──'} {dir.split('\\').pop().split('/').pop() || dir}
             </div>
           )) : (
-            <div style={{ marginLeft: 15, color: 'var(--stark-cyan)', opacity: 0.5 }}>Waiting for data...</div>
+            <div style={{ marginLeft: 15, color: 'var(--stark-cyan)', opacity: 0.5 }}>Loading...</div>
           )}
         </div>
 
         <div className="data-row" style={{ marginTop: '0.8rem' }}>
-          <span className="data-label">⏱ PROCESS UPTIME</span>
+          <span className="data-label">Running for</span>
           <DataValue 
             value={sysUptime} 
             fieldKey="sysUptime"
-            format={(v) => Math.floor(v).toString()}
-            suffix="s"
-            countUp
+            format={(v) => (v < 3600 ? `${Math.floor(v / 60)} min` : `${Math.floor(v / 3600)} h ${Math.floor((v % 3600) / 60)} min`)}
             style={{ color: 'var(--stark-green)' }}
           />
         </div>
 
         <div className="data-row" style={{ marginTop: '0.8rem' }}>
-          <span className="data-label">⚠️ RESOURCE LOAD</span>
+          <span className="data-label">PC load</span>
           <DataValue 
             value={sysThreat}
             fieldKey="sysThreat"

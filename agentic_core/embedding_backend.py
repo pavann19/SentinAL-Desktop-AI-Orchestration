@@ -48,6 +48,8 @@ class _TorchBackend:
     """The original path: sentence-transformers + torch."""
 
     def __init__(self):
+        from config.light_imports import load_first
+        load_first()
         from sentence_transformers import SentenceTransformer
         self._model = SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
 

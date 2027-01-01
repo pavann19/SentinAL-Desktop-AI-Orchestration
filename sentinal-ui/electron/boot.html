@@ -16,16 +16,16 @@
             <h1 class="glitch-text" data-text="SENTINAL OS">SENTINAL OS</h1>
             <div class="status-box">
                 <div class="status-line">
-                    <span class="label">NEURAL ENGINE:</span>
-                    <span id="status-text" class="value">Establishing Link...</span>
+                    <span class="label">STATUS:</span>
+                    <span id="status-text" class="value">Starting...</span>
                 </div>
                 <div class="loading-bar">
                     <div id="progress" class="progress-fill"></div>
                 </div>
             </div>
             <div id="retry-box" class="hidden">
-                <p class="error-msg">SYSTEM FAULT: Services Unresponsive</p>
-                <button id="retry-btn">RETRY MISSION</button>
+                <p class="error-msg">SentinAL could not start</p>
+                <button id="retry-btn">TRY AGAIN</button>
             </div>
         </div>
 
@@ -48,8 +48,8 @@
                 progress.style.width = pct + '%';
             }
             
-            if (error) {
-                statusText.innerText = 'FAULT DETECTED';
+            if (error || pct < 0) {
+                progress.style.width = '0%';
                 statusText.classList.add('error');
                 retryBox.classList.remove('hidden');
             }

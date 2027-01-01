@@ -54,6 +54,11 @@ WAKE_PREFIXES: list[str] = [
     r"hi",
 ]
 
+# Words that may come before the name without making it part of another sentence.
+WAKE_OPENERS: set[str] = {
+    *WAKE_PREFIXES, "um", "uh", "so", "please", "and", "now", "good", "morning", "afternoon", "evening",
+}
+
 # ── Suffix / Connector Patterns ───────────────────────────────────────────────
 # Natural words users append after the identity before the actual command.
 WAKE_SUFFIXES: list[str] = [
@@ -281,8 +286,13 @@ class WakeIntelligenceEngine:
             )
 
         # ── Stage 4: Phonetic / Alias Match ─────────────────────────────────
-        # Check each word in the first 4 tokens for a phonetic hit
-        for i, word in enumerate(words[:4]):
+        # Check each word in the first 4 tokens for a phonetic hit. The name must open the
+        # sentence, after at most a greeting: "we talked about Jarvis" is not a request.
+        spoken = re.findall(r"\w+", normalized)
+        for i, word in enumerate(spoken[:4]):
+            if any(before not in WAKE_OPENERS for before in spoken[:i]):
+                notes.append("mid_sentence_mention")
+                break
             matched, conf = self._fuzzy_word_match(word, i)
             if matched:
                 # Require higher confidence for phonetic hits that appear later in the sentence

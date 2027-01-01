@@ -78,6 +78,37 @@ def _binary_hash(path, mtime, size):
     return hashlib.sha256(Path(path).read_bytes()).digest()
 
 
+def _plain_action(intent: str, target: str, details: dict) -> str | None:
+    """A sentence that states the whole action; None when the full parameters must be shown."""
+    extra = set(details) - {"prompt"}
+    if intent == "FileDeletionIntent" and target and not extra:
+        return f'Delete "{target}" (it goes to the Recycle Bin)'
+    if intent == "PersonalSkillIntent" and extra <= {"action", "content"}:
+        action, content = details.get("action"), str(details.get("content") or "")
+        if action == "use_app" and not content:
+            return f'Work inside "{target}" for up to ten minutes: read its window, press its ordinary buttons and type in it'
+        if action == "app_risky":
+            from capabilities.personal import app_control
+            control, _, how = target.partition("|")
+            return app_control.describe(control, how, content).capitalize()
+        if action in {"start_goal", "revise_goal"}:
+            from agentic_core import goals
+            try:
+                return ("Change the plan of " if action == "revise_goal" else "Take on the goal ") + goals.outline(json.loads(content))
+            except (ValueError, KeyError, TypeError):
+                return None
+    if intent == "ProcessManagementIntent" and details.get("action") == "kill" and target and extra == {"action"}:
+        return f'Force "{target}" to stop; unsaved work in it is lost'
+    if intent == "GeneralizedOSIntent" and not target and extra == {"actions"} and len(details["actions"]) == 1:
+        action = details["actions"][0]
+        if action.get("type") == "shell" and not action.get("value") and set(action) <= {"type", "payload", "value"}:
+            command = re.fullmatch(r'(mkdir|fsutil file createnew) "([^"]+)"( 0)?', str(action.get("payload", "")))
+            if command and (command.group(1) == "mkdir") != bool(command.group(3)):
+                kind = "folder" if command.group(1) == "mkdir" else "empty file"
+                return f'Create the {kind} "{command.group(2)}"'
+    return None
+
+
 def summarize(steps: list, tier: str, reason: str) -> str:
     """Human-readable 'here is what you are approving' line."""
     parts = []
@@ -90,6 +121,10 @@ def summarize(steps: list, tier: str, reason: str) -> str:
                    if key not in {"intent", "target", "speech_response", "confidence", "_source_prompt",
                                   "expected_state", "planner_hint", "step_id", "depends_on", "status",
                                   "replan_count", "result", "observation"}}
+        plain = _plain_action(intent, target, details)
+        if plain:
+            parts.append(f"{plain} [{intent}]")
+            continue
         parts.append(f"{intent}" + (f" -> {target}" if target else "")
                      + (f" Parameters: {json.dumps(details, ensure_ascii=False, sort_keys=True, default=str)}"
                         if details else ""))

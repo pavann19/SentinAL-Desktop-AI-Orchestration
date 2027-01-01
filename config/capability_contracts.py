@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from config.capability_tiers import INTENT_TIERS, T0, T1, T2, T3
+from config.capability_tiers import ACTION_TIER_OVERRIDES, INTENT_TIERS, T0, T1, T2, T3
 
 # cost buckets
 CHEAP = "cheap"      # local, sub-second, no network / no subprocess
@@ -72,7 +72,9 @@ def _p(type_, required=True, description="", **extra):
 
 _STR_RESULT = {"type": "str", "description": "Human-readable result / speech line."}
 _TP = {  # the near-universal (target, prompt) handler shape
-    "target": _p("str", True, "The extracted object of the request."),
+    # The router leaves target empty for these; the handlers then read the prompt.
+    "target": _p("str", True, "The extracted object of the request; may be empty when prompt is given.",
+                 fallback="prompt"),
     "prompt": _p("str", False, "Original phrasing, used as an extraction fallback."),
 }
 
@@ -122,7 +124,7 @@ CONTRACTS: list[CapabilityContract] = [
     ),
     CapabilityContract(
         intent="FileDeletionIntent",
-        summary="Delete a file or directory (sandbox-guarded against system paths).",
+        summary="Move a file or directory to the Recycle Bin, after rehearsing it on a stand-in.",
         params={"target": _p("str", True, "Path to delete, absolute or cwd-relative.")},
         returns=_STR_RESULT, cost=CHEAP, side_effects=["deletes a file or directory"],
         examples=[{"prompt": "delete old_notes.txt", "params": {"target": "old_notes.txt"}}],
@@ -142,10 +144,24 @@ CONTRACTS: list[CapabilityContract] = [
         examples=[{"prompt": "tell me more", "params": {"target": "tell me more"}}],
     ),
     CapabilityContract(
+        intent="PersonalSkillIntent",
+        summary="Weather, news, the user's calendar (read-only), daily briefing, PC health, reading the screen or clipboard, facts about the user, "
+                "switching windows, brightness, and finding or opening the user's documents.",
+        params={
+            "action": _p("str", True, "Which skill.", enum=sorted(ACTION_TIER_OVERRIDES["PersonalSkillIntent"])),
+            "target": _p("str", False, "What it applies to: a city, app, file, question or value."),
+            "prompt": _p("str", False, "Original phrasing."),
+            "content": _p("str", False, "Text of a document to save, or an action's details."),
+        },
+        returns=_STR_RESULT, cost=NETWORK,
+        side_effects=["may save a note about the user", "may change brightness or the front window"],
+        examples=[{"prompt": "what's the weather in Pune", "params": {"action": "weather", "target": "Pune"}}],
+    ),
+    CapabilityContract(
         intent="ProcessManagementIntent",
-        summary="List processes, or terminate one by name/PID (protected-process guarded).",
-        params={"action": _p("str", False, "list (default) or kill.", enum=["list", "kill"]),
-                "target": _p("str", False, "Name or PID; required for kill.")},
+        summary="List processes, close an everyday app, or terminate one by name/PID (protected-process guarded).",
+        params={"action": _p("str", False, "list (default), close or kill.", enum=["list", "close", "kill"]),
+                "target": _p("str", False, "Name or PID; required for close and kill.")},
         returns=_STR_RESULT, cost=CHEAP,
         side_effects=["may terminate a process (kill)"],
         examples=[{"prompt": "what's running", "params": {"action": "list", "target": ""}},
@@ -176,7 +192,7 @@ CONTRACTS: list[CapabilityContract] = [
     ),
     CapabilityContract(
         intent="CodeActIntent",
-        summary="Generate a PowerShell script for a complex task and run it (sandboxed if available).",
+        summary="Generate a PowerShell script for a complex task and run it, once it has passed a trial in Windows Sandbox.",
         params={"prompt": _p("str", True, "The full task description.")},
         returns=_STR_RESULT, cost=HEAVY,
         side_effects=["runs LLM-generated code on the host"],

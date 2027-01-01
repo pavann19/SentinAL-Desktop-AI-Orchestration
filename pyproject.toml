@@ -58,6 +58,7 @@ packages = [
     "capabilities.system",
     "capabilities.developer",
     "capabilities.web",
+    "capabilities.personal",
     "system_services",
     "config",
     "interfaces",

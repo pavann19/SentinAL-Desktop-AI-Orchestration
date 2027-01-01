@@ -107,7 +107,8 @@ class TestProcessListRouting:
     def test_does_not_hijack_unrelated_commands(self, utterance):
         plan = deterministic_fast_path(utterance)
         if plan:
-            assert plan[0]["intent"] != "ProcessManagementIntent"
+            # Closing an app is process management, but it must never become a list.
+            assert (plan[0]["intent"], plan[0].get("action")) != ("ProcessManagementIntent", "list")
 
 
 # ══════════════════════════════════════════════════════════════════════════════

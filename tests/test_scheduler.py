@@ -11,6 +11,7 @@ import sys
 import time
 import tomllib
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -50,7 +51,7 @@ class TestAddTask:
     def test_reminder_with_a_time_gets_a_due_at_and_says_no_active_alert(self, isolated_memory):
         result = handle_scheduler("", "remind me to call mom tomorrow at 9am")
         assert not result.startswith("ERROR")
-        assert "don't yet send active notifications" in result
+        assert "as long as SentinAL is running" in result
         pending = isolated_memory.get_pending_scheduled_tasks()
         assert pending[0]["due_at"] is not None
 
@@ -153,3 +154,10 @@ def test_scheduler_parser_is_declared_as_runtime_dependency():
     assert dependency_files == ["requirements.txt"]
     dependencies = (root / dependency_files[0]).read_text(encoding="utf-8").splitlines()
     assert any(dependency.strip().startswith("dateparser>=") for dependency in dependencies)
+
+
+@pytest.mark.parametrize("prompt", ["Remind me about the thing", "remind me of that later", "remind me about it at 5 pm"])
+def test_a_reminder_that_does_not_say_what_for_asks(prompt):
+    with patch("capabilities.system.scheduler._memory") as memory:
+        assert "What should I remind you about" in handle_scheduler("", prompt)
+    memory.return_value.register_scheduled_task.assert_not_called()
