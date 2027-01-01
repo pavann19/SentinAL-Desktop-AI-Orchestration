@@ -60,7 +60,8 @@ except ImportError:
 
 # ── Optional offline STT fallback ────────────────────────────────────────────
 try:
-    from faster_whisper import WhisperModel
+    from config.light_imports import whisper_model
+    WhisperModel = whisper_model()
     _WHISPER_AVAILABLE = True
 except ImportError:
     _WHISPER_AVAILABLE = False
@@ -239,6 +240,13 @@ class DeviceSelector:
 
 
 # ── Adaptive 3-Band VAD ───────────────────────────────────────────────────────
+# A noise-cancelling headset reports almost digital silence, so a threshold that is only a
+# multiple of the noise floor treats faint hiss as speech and keeps recognition busy.
+# 60 of 32767 is about -55 dBFS, well below quiet speech.
+VAD_MIN_ONSET_RMS = float(os.getenv("SENTINAL_VAD_MIN_RMS", "60"))
+VAD_MIN_OFFSET_RMS = VAD_MIN_ONSET_RMS / 2
+
+
 class AdaptiveVAD:
     """
     3-stage Voice Activity Detector inspired by Google's WebRTC VAD.
@@ -300,7 +308,7 @@ class AdaptiveVAD:
         """Returns True if this chunk contains likely human speech."""
         pcm = (chunk * 32767).astype(np.float64)
         rms = float(np.sqrt(np.mean(pcm ** 2)))
-        onset_threshold = self._noise_floor * VAD_ONSET_MULTIPLIER
+        onset_threshold = max(VAD_MIN_ONSET_RMS, self._noise_floor * VAD_ONSET_MULTIPLIER)
 
         # Stage 1: Energy Gate
         if rms < onset_threshold:
@@ -337,7 +345,7 @@ class AdaptiveVAD:
         """Returns True if this chunk is silence/noise (inverse of is_speech)."""
         pcm = (chunk * 32767).astype(np.float64)
         rms = float(np.sqrt(np.mean(pcm ** 2)))
-        offset_threshold = self._noise_floor * VAD_OFFSET_MULTIPLIER
+        offset_threshold = max(VAD_MIN_OFFSET_RMS, self._noise_floor * VAD_OFFSET_MULTIPLIER)
         return rms < offset_threshold
 
     @property
@@ -353,6 +361,9 @@ class STTService:
 
     All 6 bugs from v3.0 are fixed. See module header for details.
     """
+    _utterance = None    # follows the voice for local recognition
+    _early = None        # recognition started at a pause, before the sentence was surely over
+
 
     def __init__(self):
         self._running       = False
@@ -362,7 +373,6 @@ class STTService:
         self._provider      = os.getenv('STT_PROVIDER', 'local').lower()
         if self._provider not in ('local', 'deepgram'):
             self._provider = 'local'
-        self._local_pcm = []
         self._local_task = None
         self._manual_until = 0.0
         self._activated     = False
@@ -525,6 +535,10 @@ class STTService:
                         pass
                     self._audio_q.put_nowait(indata[:, 0].copy())
 
+            from interfaces.voice.listener import StreamResampler
+            resampler, waiting = StreamResampler(dev_sr, TARGET_SR), deque()
+            if getattr(self, '_provider', None) == 'local':
+                self._prepare_listener()
             try:
                 with sd.InputStream(
                     samplerate=dev_sr, channels=1, blocksize=frame_len,
@@ -533,25 +547,31 @@ class STTService:
                     print(f"[STT] Live on '{dev_name}' | sr={dev_sr} | VAD floor={self._vad.noise_floor:.1f}")
 
                     while self._running:
-                        try:
-                            chunk = await self._loop.run_in_executor(
-                                None, lambda: self._audio_q.get(timeout=5.0)
-                            )
-                        except queue.Empty:
-                            print(f"[STT] No audio frames from '{dev_name}' for 5s. Reopening microphone...")
-                            break
-
-                        # ── V4.0 FIX #3 & #4: Resample FIRST, THEN convert & buffer ──
-                        # This ensures pre-roll contains correct-rate int16 audio.
-                        if dev_sr != TARGET_SR:
-                            chunk = self._resample(chunk, dev_sr, TARGET_SR)
+                        if waiting:
+                            chunk = waiting.popleft()
+                        else:
+                            try:
+                                raw = await self._loop.run_in_executor(
+                                    None, lambda: self._audio_q.get(timeout=5.0)
+                                )
+                            except queue.Empty:
+                                print(f"[STT] No audio frames from '{dev_name}' for 5s. Reopening microphone...")
+                                break
+                            # Every later step counts time in 32 ms frames at 16 kHz, whatever the microphone uses.
+                            waiting.extend(resampler.frames(raw))
+                            continue
 
                         # Now convert to int16 (for Deepgram)
                         pcm = (chunk * 32767).astype(np.int16)
                         if time.monotonic() < self._manual_until:
                             self._pre_roll.clear()
-                            self._local_pcm = []
                             self._activated = False
+                            if self._utterance is not None:
+                                self._utterance.reset()
+                            continue
+
+                        if self._utterance is not None:
+                            self._follow_voice(chunk, state_manager)
                             continue
 
                         # Digital silence is valid audio, especially on Bluetooth
@@ -581,26 +601,8 @@ class STTService:
                                 self._speech_count  = 0
                                 self._silence_count = 0
                                 self._session_valid = False
-                                if self._provider == 'local':
-                                    self._local_pcm = list(self._pre_roll)
-                                else:
-                                    await self._start_deepgram_session()
+                                await self._start_deepgram_session()
                         else:
-                            if self._provider == 'local':
-                                self._local_pcm.append(pcm.tobytes())
-                                self._silence_count = self._silence_count + 1 if self._vad.is_silence(chunk) else 0
-                                silence_seconds = self._silence_count * frame_len / dev_sr
-                                pcm_bytes = sum(map(len, self._local_pcm))
-                                if silence_seconds >= 0.8 or pcm_bytes >= TARGET_SR * 2 * 14:
-                                    segment = b''.join(self._local_pcm)
-                                    self._local_pcm = []
-                                    self._activated = False
-                                    self._pre_roll.clear()
-                                    if self._local_task is None or self._local_task.done():
-                                        self._local_task = asyncio.create_task(self._decode_local_segment(segment))
-                                    else:
-                                        print('[STT] Recognition busy; please repeat after the response.')
-                                continue
                             # ── CAPTURING MODE ─────────────────────────────────────
                             should_close = False
                             conn_to_close = None
@@ -616,7 +618,7 @@ class STTService:
                                 # Count source-rate frames in seconds. At 44.1/
                                 # 48 kHz, 100 x 512-frame callbacks are only
                                 # about one second, not the intended ~3.2s.
-                                if self._silence_count >= self._silence_frame_limit(dev_sr, frame_len):
+                                if self._silence_count >= self._silence_frame_limit(TARGET_SR, CHUNK_SIZE):
                                     print(f"[STT] End of speech (silence={self._silence_count}). Closing.")
                                     conn_to_close = self._dg_connection
                                     self._dg_connection = None
@@ -643,7 +645,6 @@ class STTService:
         # Cleanup
         if self._local_task and not self._local_task.done():
             self._local_task.cancel()
-        self._local_pcm = []
         self._activated = False
         async with self._dg_lock:
             self._dg_connection = None
@@ -683,10 +684,52 @@ class STTService:
             return np.interp(x_new, x_old, chunk).astype(np.float32)
 
     # ── Deepgram Session Management ───────────────────────────────────────────
-    async def _decode_local_segment(self, pcm):
+    def _prepare_listener(self) -> None:
+        from interfaces.voice.listener import LoudnessVoice, NeuralVoice, Utterance
+        try:
+            voice = NeuralVoice()
+        except Exception as exc:
+            print(f'[STT] Neural voice detection unavailable ({type(exc).__name__}); using loudness.')
+            voice = LoudnessVoice(self._vad)
+        self._utterance, self._early = Utterance(voice), None
+
+    def _follow_voice(self, frame, state_manager) -> None:
+        """One 32 ms frame: notice a voice, start recognising at a pause, hand over when it is over."""
+        heard = self._utterance
+        event = heard.feed(frame)
+        if event == 'start':
+            session = state_manager.get_snapshot().get('session_active', False)
+            if self._task_manager.current_task_id and not session:
+                heard.reset()
+                return
+            if session:
+                # Someone who began in time is not cut off by the session ending mid-sentence.
+                from interfaces.ui_bridge.conversation_manager import conversation_manager
+                if conversation_manager.is_session_valid():
+                    conversation_manager.update_interaction()
+        elif event == 'pause':
+            from interfaces.voice.recognition import recognize_local
+            self._early = asyncio.create_task(asyncio.to_thread(recognize_local, heard.pcm(), TARGET_SR))
+            self._early.add_done_callback(lambda task: task.cancelled() or task.exception())
+        elif event == 'resume':
+            self._early = None
+        if not heard.speaking:
+            return
+        early = self._early
+        known = early is not None and early.done() and not early.cancelled() and early.exception() is None
+        if not heard.is_over(early.result()['text'] if known else None, early is not None and not early.done()):
+            return
+        # A sentence said while another is being recognised waits its turn instead of being lost.
+        self._local_task = asyncio.create_task(self._decode_local_segment(heard.pcm(), early, self._local_task))
+        self._early = None
+        heard.reset()
+
+    async def _decode_local_segment(self, pcm, early=None, before=None):
         from interfaces.voice.recognition import recognize_local
         try:
-            result = await asyncio.to_thread(recognize_local, pcm, TARGET_SR)
+            if before is not None and not before.done():
+                await asyncio.wait({before})
+            result = await (early if early is not None else asyncio.to_thread(recognize_local, pcm, TARGET_SR))
             if self._running and result['text']:
                 await self._process_transcript(result['text'])
         except Exception:
@@ -897,7 +940,7 @@ class STTService:
 
             conversation_manager.start_session()
             if self._wake_callback:
-                self._wake_callback()
+                self._wake_callback(bool(decision.is_embedded and decision.clean_command))
 
             if decision.is_embedded and decision.clean_command:
                 print('[WIL] Embedded command ready.')

@@ -26,11 +26,17 @@ def test_time_question_is_not_a_reminder(prompt):
 
 
 @pytest.mark.parametrize("prompt", [
-    "remind me to ask what time it is", "what time is it and open chrome",
-    "tell me the time then delete a file",
+    "tell me the time then delete a file", "what time is it and write a poem",
 ])
 def test_time_rule_does_not_swallow_other_actions(prompt):
     assert deterministic_fast_path(prompt) is None
+
+
+def test_time_words_inside_another_request():
+    reminder = deterministic_fast_path("remind me to ask what time it is")
+    assert [step["intent"] for step in reminder] == ["SchedulerIntent"]
+    both = deterministic_fast_path("what time is it and open chrome")
+    assert [step["intent"] for step in both] == ["ConversationalIntent", "ApplicationLaunchIntent"]
 
 
 def result(text, final=True, end=False):
