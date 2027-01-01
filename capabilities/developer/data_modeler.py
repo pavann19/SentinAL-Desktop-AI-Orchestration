@@ -13,6 +13,8 @@ import os
 import re
 import time
 
+from config.paths import known_folder
+
 _logger = logging.getLogger(__name__)
 
 # Lazily-created, module-level shared instance — not one MemoryManager() per
@@ -62,6 +64,9 @@ _SEARCH_DIRS = [
     os.path.join(os.path.expanduser("~"), "Documents"),
     os.getcwd(),
 ]
+# These folders are often moved into OneDrive; look where they really are first.
+_SEARCH_DIRS = list(dict.fromkeys(
+    [folder for folder in map(known_folder, ("Desktop", "Downloads", "Documents")) if folder] + _SEARCH_DIRS))
 
 
 def _extract_csv_filename(target: str, prompt: str) -> str | None:

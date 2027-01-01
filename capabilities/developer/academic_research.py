@@ -19,6 +19,8 @@ import os
 import re
 import time
 
+from config.paths import known_folder
+
 _logger = logging.getLogger(__name__)
 
 # See the identical comment in data_modeler.py — a shared, lazily-created
@@ -51,6 +53,9 @@ _SEARCH_DIRS = [
     os.path.join(os.path.expanduser("~"), "Documents"),
     os.getcwd(),
 ]
+# These folders are often moved into OneDrive; look where they really are first.
+_SEARCH_DIRS = list(dict.fromkeys(
+    [folder for folder in map(known_folder, ("Desktop", "Downloads", "Documents")) if folder] + _SEARCH_DIRS))
 
 # Roughly 12k characters is a safe margin under most chat-model context
 # windows once the summarization prompt and response budget are accounted

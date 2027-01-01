@@ -59,9 +59,16 @@ def scaffold_project(framework: str, project_name: str, location: str = "") -> s
 
     # Resolve the target directory
     if not location:
-        location = os.path.join(os.path.expanduser("~"), "Desktop")
+        from config.paths import known_folder
+        location = known_folder("Desktop") or os.path.join(os.path.expanduser("~"), "Desktop")
 
     project_dir = os.path.join(location, project_name)
+
+    if SCAFFOLD_RECIPES[framework]:
+        from agentic_core import trial
+        verdict = trial.try_code(subprocess.list2cmdline(SCAFFOLD_RECIPES[framework]), cwd=project_dir, seconds=600)
+        if not verdict.ok:
+            return f"ERROR: {verdict.refusal()}"
 
     # Create directory
     try:
